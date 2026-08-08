@@ -13,6 +13,21 @@ are idempotent. `CAPABILITIES` describes only this topology and does not adverti
 runtime orchestration. Coordinator-created launch provenance remains the only route to managed process
 ownership; observing a live process never creates that provenance.
 
+## Bounded Diagnostic Evidence
+
+Stage 3 exposes typed capability, screenshot, semantic capture/diff, paged log, targeted Harmony,
+feature-test, and runtime-fingerprint operations. Pure diagnostics remain bounded reads and do not
+inherit mutation authorization solely because they are expensive. Harmony inspection resolves one
+explicit type and method, with optional owner, assembly, and patch-type filters; it does not scan all
+patched methods.
+
+Diagnostic artifacts are published atomically beneath the evidence root and returned only as opaque
+handles. Each handle records the exact operation and applicable slot, process, session, lifecycle,
+deployment, artifact, loaded-assembly, and authorization identities, plus size, item count, and hash.
+Traversal, reparse points, wrong-identity evidence, tampering, and retention/size violations fail
+closed. Feature-test execution remains serialized mutation work with lease, confirmation, and
+idempotency controls.
+
 ## Objective
 
 Provide an on-demand, local-only bridge that gives development clients compact,

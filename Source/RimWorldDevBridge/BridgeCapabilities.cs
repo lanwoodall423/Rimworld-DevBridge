@@ -6,7 +6,7 @@ namespace RimWorldDevBridge
 {
     internal static class BridgeCapabilities
     {
-        internal const string Version = "stage2.serialized-v1";
+        internal const string Version = "stage3.bounded-diagnostics-v1";
 
         internal static BridgeResult Create(IEnumerable<BridgeCommandDescriptor> descriptors)
         {
@@ -30,13 +30,20 @@ namespace RimWorldDevBridge
                 string.Equals(item.Name, "RELOAD_ADAPTERS", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(item.Name, "RELOAD_HOT_ADAPTERS", StringComparison.OrdinalIgnoreCase));
             result.SaveFixtureSupported = false;
-            result.EvidenceTypes.AddRange(new[] { "status", "operation", "process", "deployment", "artifact", "redacted-diagnostics" });
+            result.EvidenceTypes.AddRange(new[]
+            {
+                "status", "operation", "process", "build-status", "deployment-status", "deployment", "artifact",
+                "runtime-fingerprint", "loaded-fingerprint-status",
+                "screenshot", "state-capture", "state-diff", "bounded-log", "harmony-inspection",
+                "feature-test", "redacted-diagnostics"
+            });
             result.AuthorizationMechanism = "client-credential+write-lease+managed-sandbox";
             result.PlatformRestrictions.AddRange(new[]
             {
                 "one-coordinator-per-user",
                 "one-managed-runtime-slot",
                 "one-mutating-workflow",
+                "no-multi-runtime-orchestration",
                 "owner-thread-Unity-Verse-access"
             });
             result.Add("capabilityVersion", Version)

@@ -88,16 +88,18 @@ namespace RimWorldDevBridge
 
         internal static BridgeResult Execute(BridgeExecutionContext context)
         {
+            BridgeResult result;
             switch (context.Request.Command)
             {
-                case "FEATURE_TESTS": return context.Request.PreparedPayload as BridgeResult ?? Status();
-                case "FEATURE_TEST_DRY_RUN": return context.Request.PreparedPayload as BridgeResult ?? DryRun();
-                case "FEATURE_TEST_RETRY": return Manage(context.Request.Argument, "retry");
-                case "FEATURE_TEST_DISABLE": return Manage(context.Request.Argument, "disable");
-                case "FEATURE_TEST_REMOVE": return Manage(context.Request.Argument, "remove");
-                case "RUN_FEATURE_TESTS": return Run(context);
+                case "FEATURE_TESTS": result = context.Request.PreparedPayload as BridgeResult ?? Status(); break;
+                case "FEATURE_TEST_DRY_RUN": result = context.Request.PreparedPayload as BridgeResult ?? DryRun(); break;
+                case "FEATURE_TEST_RETRY": result = Manage(context.Request.Argument, "retry"); break;
+                case "FEATURE_TEST_DISABLE": result = Manage(context.Request.Argument, "disable"); break;
+                case "FEATURE_TEST_REMOVE": result = Manage(context.Request.Argument, "remove"); break;
+                case "RUN_FEATURE_TESTS": result = Run(context); break;
                 default: return null;
             }
+            return BridgeEvidenceIntegration.Attach(context, result);
         }
 
         [DebugAction("RimWorld Dev Bridge", "Test Features", actionType = DebugActionType.Action,

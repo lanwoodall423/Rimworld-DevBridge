@@ -266,3 +266,30 @@ runtime slot, one mutating workflow, and bounded pure-read diagnostics. `CAPABIL
 reports the versioned operation states, actual read and mutation classes, capacity,
 authorization mechanism, evidence types, and platform restrictions. Waiting operations
 hold no runtime or mutation lease, and MCP approval never grants attached-process control.
+
+## Bounded Diagnostics and Evidence
+
+The typed diagnostic tools mirror the canonical client schemas:
+
+| Tool family | Canonical operation | Safety |
+| --- | --- | --- |
+| `discover_diagnostic_capabilities` | `CAPABILITIES` | Read-only, no mutation lease |
+| `capture_screenshot` / `capture_screenshot_region` | `SCREENSHOT` / `SCREENSHOT_REGION` | Bounded read, no mutation lease |
+| `capture_runtime_state` / `diff_runtime_state` | `CAPTURE_STATE` / `DIFF_STATE` | Bounded read, evidence handles required for diff |
+| `get_bounded_logs` | `LOG_DELTA` | Bounded paged read |
+| `inspect_harmony` | `HARMONY_PATCHES` | Targeted type/method inspection only |
+| `discover_feature_tests` | `FEATURE_TESTS` | Read-only discovery |
+| `run_feature_tests` | `RUN_FEATURE_TESTS` | Serialized mutation, lease and idempotency required |
+| `get_runtime_fingerprint_status` | `STATUS` | Read-only identity observation |
+
+Diagnostic results return opaque `evidence-*` handles and bounded metadata rather
+than source paths. Handles are operation/slot/session/lifecycle/deployment/artifact
+bound, integrity-hashed, redacted, and rejected when stale, tampered, outside the
+configured evidence root, or associated with another operation. MCP responses expose
+the handle, kind, size, item count, hash, and identity metadata only.
+
+The MCP server keeps stdout MCP-only and writes sanitized diagnostics to stderr.
+Every diagnostic tool has bounded selectors, limits, deadlines, cancellation, stable
+error codes, and machine-readable pagination/next-action fields. No diagnostic tool
+performs arbitrary reflection, shell execution, open-ended file reads, or multi-runtime
+orchestration.

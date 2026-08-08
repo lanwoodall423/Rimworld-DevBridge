@@ -437,6 +437,8 @@ namespace RimWorldDevBridge
             copy.MutationClasses.AddRange(source.MutationClasses);
             copy.EvidenceTypes.AddRange(source.EvidenceTypes);
             copy.PlatformRestrictions.AddRange(source.PlatformRestrictions);
+            foreach (BridgeEvidenceHandle evidence in source.Evidence)
+                if (evidence != null) copy.Evidence.Add(evidence.Clone());
             return copy;
         }
     }

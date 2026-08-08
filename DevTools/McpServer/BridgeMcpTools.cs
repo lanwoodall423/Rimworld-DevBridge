@@ -242,6 +242,262 @@ public sealed class BridgeMcpTools
         return _client.InvokeAsync("read", values, correlation, timeoutMs, cancellationToken);
     }
 
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Discover the versioned diagnostic capabilities without starting a runtime or acquiring mutation authority.")]
+    public Task<McpToolResponse> DiscoverDiagnosticCapabilitiesAsync(
+        [Description("Bounded capability query timeout in milliseconds.")] int timeoutMs = 30000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!TryBounds(timeoutMs, 100, 600000, "timeoutMs", correlation, out var error)) return Task.FromResult(error!);
+        return _client.DiscoverCapabilitiesAsync(correlation, timeoutMs, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Capture a bounded screenshot and return an opaque, identity-bound evidence handle.")]
+    public Task<McpToolResponse> CaptureScreenshotAsync(
+        [Description("Optional safe screenshot name.")] string? name = null,
+        [Description("Optional operation identity used to bind the evidence artifact.")] string? operationId = null,
+        [Description("Bounded screenshot timeout in milliseconds.")] int timeoutMs = 30000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var screenshotCorrelation = Correlation(correlationId);
+        if (!IsOptionalText(name, 128) || (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId)))
+            return Task.FromResult(McpToolResponse.Error("screenshot_input_invalid", "The screenshot input is invalid.", screenshotCorrelation));
+        return InvokeBoundedDiagnostic("SCREENSHOT", name, operationId, timeoutMs, correlationId,
+            agentId, clientInstanceId, participantId, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Capture a bounded screen region and return an opaque evidence handle.")]
+    public Task<McpToolResponse> CaptureScreenshotRegionAsync(
+        [Description("Region argument: x,y,width,height within the bounded screen.")] string region,
+        [Description("Optional safe screenshot name.")] string? name = null,
+        [Description("Optional operation identity used to bind the evidence artifact.")] string? operationId = null,
+        [Description("Bounded screenshot timeout in milliseconds.")] int timeoutMs = 30000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var regionCorrelation = Correlation(correlationId);
+        if (!IsRegion(region) || !IsOptionalText(name, 128) ||
+            (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId)))
+            return Task.FromResult(McpToolResponse.Error("screenshot_region_invalid", "The screen region is invalid.", regionCorrelation));
+        string[] regionParts = region.Split(',');
+        string regionArgument = "x=" + regionParts[0] + ";y=" + regionParts[1] + ";width=" + regionParts[2] +
+            ";height=" + regionParts[3] + (string.IsNullOrWhiteSpace(name) ? "" : ";name=" + name);
+        return InvokeBoundedDiagnostic("SCREENSHOT_REGION", regionArgument,
+            operationId, timeoutMs, correlationId, agentId, clientInstanceId, participantId, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Capture bounded semantic runtime state and return an opaque evidence handle.")]
+    public Task<McpToolResponse> CaptureStateAsync(
+        [Description("Optional safe capture name.")] string? name = null,
+        [Description("Optional operation identity used to bind the evidence artifact.")] string? operationId = null,
+        [Description("Bounded capture timeout in milliseconds.")] int timeoutMs = 120000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var captureCorrelation = Correlation(correlationId);
+        if (!IsOptionalText(name, 128) || (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId)))
+            return Task.FromResult(McpToolResponse.Error("capture_input_invalid", "The capture input is invalid.", captureCorrelation));
+        return InvokeBoundedDiagnostic("CAPTURE_STATE", name, operationId, timeoutMs, correlationId,
+            agentId, clientInstanceId, participantId, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Diff two evidence handles from the same operation and runtime identity.")]
+    public Task<McpToolResponse> DiffStateAsync(
+        [Description("First opaque state evidence handle.")] string beforeEvidenceId,
+        [Description("Second opaque state evidence handle.")] string afterEvidenceId,
+        [Description("Operation identity that owns both evidence handles.")] string operationId,
+        [Description("Maximum returned changes, from 1 through 500.")] int limit = 100,
+        [Description("Bounded diff timeout in milliseconds.")] int timeoutMs = 120000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsSafeEvidenceId(beforeEvidenceId) || !IsSafeEvidenceId(afterEvidenceId) || !IsSafeId(operationId))
+            return Task.FromResult(McpToolResponse.Error("evidence_identity_invalid", "Evidence and operation identities are invalid.", correlation));
+        if (!TryBounds(limit, 1, 500, "limit", correlation, out var error) ||
+            !TryBounds(timeoutMs, 100, 600000, "timeoutMs", correlation, out error)) return Task.FromResult(error!);
+        var values = new List<string> { "--command=DIFF_STATE", "--operation-id=" + operationId,
+            "--argument=beforeEvidenceId=" + beforeEvidenceId + ";afterEvidenceId=" + afterEvidenceId + ";limit=" + limit,
+            "--allow-expensive", "--timeout-ms=" + timeoutMs };
+        AddIdentity(values, agentId, clientInstanceId, participantId, correlation);
+        return _client.InvokeAsync("read", values, correlation, timeoutMs, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Retrieve a bounded, redacted log page and return an opaque evidence handle.")]
+    public Task<McpToolResponse> GetDiagnosticLogsAsync(
+        [Description("Optional log category.")] string? category = null,
+        [Description("Optional bounded log filter.")] string? filter = null,
+        [Description("Maximum log items, from 1 through 500.")] int limit = 100,
+        [Description("Optional pagination cursor.")] string? cursor = null,
+        [Description("Optional operation identity used to bind the evidence artifact.")] string? operationId = null,
+        [Description("Bounded log timeout in milliseconds.")] int timeoutMs = 60000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!TryBounds(limit, 1, 500, "limit", correlation, out var error) ||
+            !TryBounds(timeoutMs, 100, 600000, "timeoutMs", correlation, out error)) return Task.FromResult(error!);
+        if (!IsOptionalText(category, 64) || !IsOptionalText(filter, 256) || !IsOptionalText(cursor, 256) ||
+            (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId)))
+            return Task.FromResult(McpToolResponse.Error("log_filter_invalid", "The log filter is invalid.", correlation));
+        var argument = string.Join(";", new[]
+        {
+            string.IsNullOrWhiteSpace(category) ? null : "category=" + category,
+            string.IsNullOrWhiteSpace(filter) ? null : "filter=" + filter,
+            "limit=" + limit,
+            string.IsNullOrWhiteSpace(cursor) ? null : "cursor=" + cursor
+        }.Where(value => value != null));
+        return InvokeBoundedDiagnostic("LOG_DELTA", argument, operationId, timeoutMs, correlation,
+            agentId, clientInstanceId, participantId, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Inspect only targeted Harmony patches by assembly, owner, method, or patch type.")]
+    public Task<McpToolResponse> InspectHarmonyAsync(
+        [Description("Optional assembly selector.")] string? assembly = null,
+        [Description("Optional patch owner selector.")] string? owner = null,
+        [Description("Optional method selector.")] string? method = null,
+        [Description("Optional patch type selector.")] string? patchType = null,
+        [Description("Maximum patches, from 1 through 200.")] int limit = 100,
+        [Description("Optional pagination cursor.")] string? cursor = null,
+        [Description("Optional operation identity used to bind the evidence artifact.")] string? operationId = null,
+        [Description("Bounded inspection timeout in milliseconds.")] int timeoutMs = 60000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!TryBounds(limit, 1, 200, "limit", correlation, out var error) ||
+            !TryBounds(timeoutMs, 100, 600000, "timeoutMs", correlation, out error)) return Task.FromResult(error!);
+        if (!IsOptionalText(assembly, 256) || !IsOptionalText(owner, 256) || !IsOptionalText(method, 512) ||
+            !IsOptionalText(patchType, 64) || !IsOptionalText(cursor, 256) ||
+            (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId)))
+            return Task.FromResult(McpToolResponse.Error("harmony_filter_invalid", "The Harmony filter is invalid.", correlation));
+        var argument = string.Join(";", new[]
+        {
+            string.IsNullOrWhiteSpace(assembly) ? null : "assembly=" + assembly,
+            string.IsNullOrWhiteSpace(owner) ? null : "owner=" + owner,
+            string.IsNullOrWhiteSpace(method) ? null : "method=" + method,
+            string.IsNullOrWhiteSpace(patchType) ? null : "patchType=" + patchType,
+            "limit=" + limit,
+            string.IsNullOrWhiteSpace(cursor) ? null : "cursor=" + cursor
+        }.Where(value => value != null));
+        return InvokeBoundedDiagnostic("HARMONY_PATCHES", argument, operationId, timeoutMs, correlation,
+            agentId, clientInstanceId, participantId, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Discover bounded registered feature tests without executing them.")]
+    public Task<McpToolResponse> DiscoverFeatureTestsAsync(
+        [Description("Optional operation identity used to bind discovery evidence.")] string? operationId = null,
+        [Description("Bounded discovery timeout in milliseconds.")] int timeoutMs = 60000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        return InvokeBoundedDiagnostic("FEATURE_TESTS", null, operationId, timeoutMs, correlationId,
+            agentId, clientInstanceId, participantId, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Execute a bounded registered feature test. This uses the serialized mutation lane and requires existing authorization.")]
+    public Task<McpToolResponse> RunRegisteredFeatureTestAsync(
+        [Description("Optional registered suite selector.")] string? suite = null,
+        [Description("Optional registered test selector.")] string? test = null,
+        [Description("Stable idempotency key for the execution.")] string idempotencyKey = "feature-test",
+        [Description("Optional operation identity.")] string? operationId = null,
+        [Description("Bounded execution timeout in milliseconds.")] int timeoutMs = 120000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsOptionalText(suite, 128) || !IsOptionalText(test, 256) || !IsSafeId(idempotencyKey) ||
+            (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId)))
+            return Task.FromResult(McpToolResponse.Error("feature_test_input_invalid", "The feature-test input is invalid.", correlation));
+        if (!TryBounds(timeoutMs, 100, 600000, "timeoutMs", correlation, out var error)) return Task.FromResult(error!);
+        var argument = string.Join(";", new[]
+        {
+            string.IsNullOrWhiteSpace(suite) ? null : "suite=" + suite,
+            string.IsNullOrWhiteSpace(test) ? null : "test=" + test
+        }.Where(value => value != null));
+        var values = new List<string> { "--command=RUN_FEATURE_TESTS", "--argument=" + argument,
+            "--idempotency-key=" + idempotencyKey, "--allow-expensive", "--timeout-ms=" + timeoutMs };
+        if (!string.IsNullOrWhiteSpace(operationId)) values.Add("--operation-id=" + operationId);
+        AddIdentity(values, agentId, clientInstanceId, participantId, correlation);
+        return _client.InvokeAsync("mutate", values, correlation, timeoutMs, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Read runtime, deployment, build, loaded-assembly, PID, session, and lifecycle fingerprints.")]
+    public Task<McpToolResponse> GetRuntimeFingerprintStatusAsync(
+        [Description("Bounded status timeout in milliseconds.")] int timeoutMs = 30000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity.")] string? agentId = null,
+        [Description("Stable client-instance identity.")] string? clientInstanceId = null,
+        [Description("Participant identity.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        return InvokeBoundedDiagnostic("STATUS", null, null, timeoutMs, correlationId,
+            agentId, clientInstanceId, participantId, cancellationToken);
+    }
+
+    private Task<McpToolResponse> InvokeBoundedDiagnostic(string command, string? argument, string? operationId,
+        int timeoutMs, string? correlationId, string? agentId, string? clientInstanceId, string? participantId,
+        CancellationToken cancellationToken)
+    {
+        var correlation = Correlation(correlationId);
+        if (!TryBounds(timeoutMs, 100, 600000, "timeoutMs", correlation, out var error)) return Task.FromResult(error!);
+        if (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId))
+            return Task.FromResult(McpToolResponse.Error("operation_id_invalid", "The operation ID is invalid.", correlation));
+        if (!IsSafeArgument(argument, 4096))
+            return Task.FromResult(McpToolResponse.Error("diagnostic_argument_invalid", "The diagnostic argument is invalid.", correlation));
+        var values = new List<string> { "--command=" + command, "--timeout-ms=" + timeoutMs, "--allow-expensive" };
+        if (!string.IsNullOrWhiteSpace(argument)) values.Add("--argument=" + argument);
+        if (!string.IsNullOrWhiteSpace(operationId)) values.Add("--operation-id=" + operationId);
+        AddIdentity(values, agentId, clientInstanceId, participantId, correlation);
+        return _client.InvokeAsync("read", values, correlation, timeoutMs, cancellationToken);
+    }
+
     [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = true, Idempotent = true,
         UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
     [Description("Validate an owner-controlled adapter repository using the repository's targeted owner validation script.")]
@@ -419,7 +675,7 @@ public sealed class BridgeMcpTools
 
     private static readonly HashSet<string> ReadOnlyCommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "STATUS", "SESSION", "AGENT_CONTEXT", "SCHEDULER_METRICS", "HEALTH", "PAWNS", "THINGS", "DEFS", "JOBS", "LOGS", "EVENTS", "HARMONY", "PERFORMANCE"
+        "STATUS", "SESSION", "AGENT_CONTEXT", "CAPABILITIES", "SCHEDULER_METRICS", "HEALTH", "PAWNS", "THINGS", "DEFS", "JOBS", "LOGS", "LOG_DELTA", "DEF_ERRORS", "PATCH_ERRORS", "EVENTS", "HARMONY", "HARMONY_PATCHES", "PERFORMANCE", "SCREENSHOT", "SCREENSHOT_REGION", "CAPTURE_STATE", "DIFF_STATE", "FEATURE_TESTS", "FEATURE_TEST_DRY_RUN"
     };
 
     private static void AddOptions(List<string> values, string prefix, IReadOnlyList<string>? options)
@@ -444,8 +700,20 @@ public sealed class BridgeMcpTools
 
     private static bool IsSafePackageId(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && value.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_');
     private static bool IsSafeId(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && value.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_' or ':');
+    private static bool IsSafeEvidenceId(string? value) => IsSafeId(value) && value!.StartsWith("evidence-", StringComparison.Ordinal);
     private static bool IsSafeText(string? value, int maximum) => !string.IsNullOrWhiteSpace(value) && value.Length <= maximum && value.All(c => !char.IsControl(c));
     private static bool IsSafeText(string? value, int maximum, bool allowEmpty) => (allowEmpty || !string.IsNullOrWhiteSpace(value)) && value is not null && value.Length <= maximum && value.All(c => !char.IsControl(c));
+    private static bool IsOptionalText(string? value, int maximum) => string.IsNullOrWhiteSpace(value) ||
+        value.Length <= maximum && value.All(c => !char.IsControl(c) && c != ';' && c != '|');
+    private static bool IsSafeArgument(string? value, int maximum) => string.IsNullOrWhiteSpace(value) ||
+        value.Length <= maximum && value.All(c => !char.IsControl(c) && c != '|');
+    private static bool IsRegion(string? value)
+    {
+        if (!IsSafeText(value, 64)) return false;
+        string[] parts = value!.Split(',');
+        if (parts.Length != 4) return false;
+        return parts.All(part => int.TryParse(part, out var parsed) && parsed >= 0 && parsed <= 8192);
+    }
     private static bool IsSafeReferences(IReadOnlyList<string>? references) => references is null || references.Count <= 8 && references.All(reference => IsSafeText(reference, 512));
 
     private static string Correlation(string? value) => string.IsNullOrWhiteSpace(value) ? Guid.NewGuid().ToString("N") : value;

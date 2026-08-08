@@ -38,6 +38,14 @@ capacity, running, recovery, terminal, timeout, and cleanup states through `CAPA
 responses. Incompatible work queues or returns structured busy capacity; parallel runtime orchestration
 is not advertised. A manual or externally owned RimWorld process cannot establish managed ownership.
 
+Stage 3 adds typed bounded diagnostics for capability discovery, screenshots, semantic state
+capture/diff, paged logs, targeted Harmony inspection, feature-test discovery/execution, and
+runtime/deployment/build/loaded-fingerprint status. Diagnostic output is persisted as opaque
+evidence handles under the configured evidence root. Handles are atomic, hashed, redacted, bounded,
+and bound to the originating operation and runtime identities; source paths and unrelated user data
+are not returned. Feature-test execution remains serialized mutation work with its existing lease,
+confirmation, and idempotency requirements.
+
 ## License
 
 Dev Bridge-owned source is released under the MIT License in `LICENSE`. The notice is included in

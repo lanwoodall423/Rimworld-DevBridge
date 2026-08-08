@@ -72,7 +72,7 @@ try {
     Send-Message @{ jsonrpc = '2.0'; id = 2; method = 'tools/list'; params = @{} }
     $tools = Read-Message
     $toolNames = @($tools.result.tools | ForEach-Object { $_.name })
-    foreach ($name in @('ensure_bridge_ready', 'ensure_runtime_goal', 'get_runtime_goal_status', 'wait_for_goal', 'cancel_runtime_goal', 'checkpoint_runtime_goal', 'resume_runtime_goal', 'get_bridge_status', 'get_fresh_context', 'list_bridge_capabilities', 'run_read_only_query', 'validate_owner_adapter', 'request_managed_restart', 'wait_for_runtime', 'list_human_reviews', 'create_human_review', 'resolve_human_review', 'get_resume_checkpoint')) {
+    foreach ($name in @('ensure_bridge_ready', 'ensure_runtime_goal', 'get_runtime_goal_status', 'wait_for_goal', 'cancel_runtime_goal', 'checkpoint_runtime_goal', 'resume_runtime_goal', 'get_bridge_status', 'get_fresh_context', 'list_bridge_capabilities', 'run_read_only_query', 'discover_diagnostic_capabilities', 'capture_screenshot', 'capture_screenshot_region', 'capture_state', 'diff_state', 'get_diagnostic_logs', 'inspect_harmony', 'discover_feature_tests', 'run_registered_feature_test', 'get_runtime_fingerprint_status', 'validate_owner_adapter', 'request_managed_restart', 'wait_for_runtime', 'list_human_reviews', 'create_human_review', 'resolve_human_review', 'get_resume_checkpoint')) {
         Assert-True ($toolNames -contains $name) "missing MCP tool $name"
     }
     $ensureTool = @($tools.result.tools | Where-Object name -eq 'ensure_bridge_ready')[0]
@@ -82,6 +82,10 @@ try {
     $readTool = @($tools.result.tools | Where-Object name -eq 'run_read_only_query')[0]
     Assert-True ($readTool.annotations.readOnlyHint -eq $false) 'activation-capable read tool was incorrectly marked read-only'
     Assert-True ($null -ne $readTool.inputSchema -and $null -ne $readTool.outputSchema) 'tool schemas are incomplete'
+    $diagnosticTool = @($tools.result.tools | Where-Object name -eq 'capture_screenshot_region')[0]
+    Assert-True ($diagnosticTool.annotations.readOnlyHint -eq $true -and $diagnosticTool.annotations.destructiveHint -eq $false) 'screenshot annotations are not truthful'
+    $featureTool = @($tools.result.tools | Where-Object name -eq 'run_registered_feature_test')[0]
+    Assert-True ($featureTool.annotations.readOnlyHint -eq $false -and $featureTool.annotations.destructiveHint -eq $false) 'feature-test annotations are not truthful'
     foreach ($tool in $tools.result.tools) {
         Assert-True ($null -ne $tool.inputSchema -and $null -ne $tool.outputSchema) "tool schema is incomplete: $($tool.name)"
         Assert-True ($null -ne $tool.annotations.readOnlyHint -and $null -ne $tool.annotations.destructiveHint -and $null -ne $tool.annotations.openWorldHint) "tool annotations are incomplete: $($tool.name)"
@@ -95,6 +99,10 @@ try {
     $unsafe = Read-Message
     Assert-True ($unsafe.result.structuredContent.code -eq 'read_only_command_invalid') 'mutation command bypassed the read-only allowlist'
     Assert-True ($unsafe.result.structuredContent.operatorActionRequired -eq $false) 'read-only validation incorrectly requested an operator'
+
+    Send-Message @{ jsonrpc = '2.0'; id = 30; method = 'tools/call'; params = @{ name = 'capture_screenshot_region'; arguments = @{ region = 'not-a-region'; correlationId = 'mcp-screenshot-bounds' } } }
+    $screenshotBounds = Read-Message
+    Assert-True ($screenshotBounds.result.structuredContent.code -eq 'screenshot_region_invalid') 'screenshot bounds were not rejected before execution'
 
     Send-Message @{ jsonrpc = '2.0'; id = 4; method = 'tools/call'; params = @{ name = 'create_human_review'; arguments = @{ category = 'human_review'; taskId = 'mcp-review-task'; question = 'Choose a non-runtime documentation option.'; options = @('one', 'two'); recommendedDefault = 'one'; resumeOperation = 'review resume --request-id mcp-review'; correlationId = 'mcp-review-correlation'; artifactReferences = @('artifact://redacted') } } }
     $review = Read-Message
