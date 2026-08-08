@@ -210,6 +210,10 @@ namespace RimWorldDevBridge
                     lines.Add("cleanup=" + BridgeText.Clean(result.CleanupStatus));
                 if (!string.IsNullOrWhiteSpace(result.CapabilityVersion))
                     lines.Add("capabilityVersion=" + BridgeText.Clean(result.CapabilityVersion));
+                foreach (BridgeEvidenceHandle evidence in result.Evidence)
+                    if (evidence != null) lines.Add("evidence=" + BridgeText.Clean(evidence.EvidenceId) +
+                        " kind:" + BridgeText.Clean(evidence.EvidenceKind) +
+                        " sha256:" + BridgeText.Clean(evidence.Sha256));
                 lines.AddRange(result.Data.Select(field => BridgeText.Clean(field.Name) + "=" +
                     BridgeText.Clean(field.Value)));
                 lines.AddRange(result.Lines.Select(BridgeText.Clean));
@@ -412,8 +416,9 @@ namespace RimWorldDevBridge
             [System.Runtime.Serialization.DataMember(Order = 66)] public bool saveFixtureSupported;
             [System.Runtime.Serialization.DataMember(Order = 67)] public List<string> evidenceTypes;
             [System.Runtime.Serialization.DataMember(Order = 68)] public string authorizationMechanism;
-             [System.Runtime.Serialization.DataMember(Order = 69)] public List<string> platformRestrictions;
-             [System.Runtime.Serialization.DataMember(Order = 70)] public string goalId;
+              [System.Runtime.Serialization.DataMember(Order = 69)] public List<string> platformRestrictions;
+              [System.Runtime.Serialization.DataMember(Order = 70)] public string goalId;
+              [System.Runtime.Serialization.DataMember(Order = 71)] public List<BridgeEvidenceHandle> evidence;
 
             internal static JsonResult From(BridgeResult result) => new JsonResult
             {
@@ -486,8 +491,10 @@ namespace RimWorldDevBridge
                 ,saveFixtureSupported = result?.SaveFixtureSupported ?? false
                 ,evidenceTypes = result?.EvidenceTypes.ToList() ?? new List<string>()
                 ,authorizationMechanism = result?.AuthorizationMechanism
-                ,platformRestrictions = result?.PlatformRestrictions.ToList() ?? new List<string>()
-            };
+                 ,platformRestrictions = result?.PlatformRestrictions.ToList() ?? new List<string>()
+                 ,evidence = result?.Evidence.Select(item => item?.Clone()).Where(item => item != null).ToList() ??
+                     new List<BridgeEvidenceHandle>()
+             };
         }
     }
 

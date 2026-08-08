@@ -33,6 +33,7 @@ internal static class Program
         Run("artifact deployment fingerprint and lock isolation", ArtifactDeploymentFingerprintAndLockIsolation);
         Run("runtime slot compatibility and fair capacity", RuntimeSlotCompatibilityAndFairCapacity);
         Run("coordination wire contract and slot boundary", CoordinationWireContractAndSlotBoundary);
+        Run("durable evidence handle safety", DurableEvidenceHandleSafety);
         Run("coordinate request requires launch provenance", CoordinateRequestRequiresLaunchProvenance);
         Run("runtime boundary characterization", RuntimeBoundaryCharacterization);
         Run("finalize init defers before owner adoption", FinalizeInitDefersBeforeOwnerAdoption);
@@ -779,6 +780,64 @@ internal static class Program
             successRequest.ClientInstanceId, false);
     }
 
+    private static void DurableEvidenceHandleSafety()
+    {
+        string captureRoot = BridgePaths.CapturePath;
+        Directory.CreateDirectory(captureRoot);
+        string source = Path.Combine(captureRoot, "evidence-source.state");
+        BridgeEvidenceStore.WriteAtomicFile(source, Encoding.UTF8.GetBytes("value=one\n"));
+        BridgeRequest request = Request("evidence-request", "evidence-session");
+        request.OperationId = "evidence-operation";
+        request.ConnectionSessionId = "evidence-connection";
+        request.RuntimeSlotId = "evidence-slot";
+        request.LifecycleGeneration = 7;
+        request.Command = "CAPTURE_STATE";
+        BridgeEvidenceStore store = new BridgeEvidenceStore(Path.Combine(HarnessUserRoot, "Evidence"));
+        BridgeEvidenceHandle file = store.RegisterFile(request, "state-capture", source);
+        Equal("evidence-operation", file.OperationId, "evidence operation binding");
+        Equal("value=one\n", store.ReadText(request, file.EvidenceId), "evidence content");
+
+        BridgeRequest wrongOperation = Request("evidence-other", "evidence-session");
+        wrongOperation.OperationId = "other-operation";
+        ExpectEvidenceFailure(() => store.Find(wrongOperation, file.EvidenceId), "evidence_operation_mismatch");
+        BridgeRequest wrongSession = Request("evidence-session-other", "other-session");
+        wrongSession.OperationId = request.OperationId;
+        wrongSession.ConnectionSessionId = "other-connection";
+        ExpectEvidenceFailure(() => store.Find(wrongSession, file.EvidenceId), "evidence_identity_mismatch");
+        string stored = Path.Combine(HarnessUserRoot, "Evidence", file.EvidenceId + ".bin");
+        File.AppendAllText(stored, "tampered");
+        ExpectEvidenceFailure(() => store.ReadText(request, file.EvidenceId), "evidence_integrity_mismatch");
+        BridgeEvidenceStore.WriteAtomicFile(stored, Encoding.UTF8.GetBytes("value=one\n"));
+
+        BridgeEvidenceHandle before = store.RegisterText(request, "state-capture", "value=one\n");
+        BridgeEvidenceHandle after = store.RegisterText(request, "state-capture", "value=two\n");
+        request.Command = "DIFF_STATE";
+        request.Argument = "beforeEvidenceId=" + before.EvidenceId + ";afterEvidenceId=" + after.EvidenceId;
+        BridgeResult diff = BridgeEvidenceIntegration.Attach(new BridgeExecutionContext(request, null, () => false),
+            BridgeDiagnosticArtifacts.DiffState(request));
+        Check(diff.Status == BridgeStatus.OK && diff.Evidence.Count == 1 && diff.Lines.Any(line => line.Contains("changed")),
+            "evidence diff identity or publication");
+        string outside = Path.Combine(Path.GetTempPath(), "devbridge-evidence-outside-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllText(outside, "outside");
+        try { ExpectEvidenceFailure(() => store.RegisterFile(request, "state-capture", outside), "evidence_source_forbidden"); }
+        finally { if (File.Exists(outside)) File.Delete(outside); }
+
+        BridgeEvidenceHandle text = store.RegisterText(request, "bounded-log",
+            "token=secret path=" + BridgePaths.UserRoot + " value=visible");
+        string redacted = store.ReadText(request, text.EvidenceId);
+        Check(!redacted.Contains("secret") && redacted.Contains("<redacted>"), "evidence redaction");
+        BridgeResult attached = BridgeEvidenceIntegration.Attach(new BridgeExecutionContext(request, null, () => false),
+            BridgeResult.Ok("capture").Add("path", source));
+        Check(attached.Evidence.Count == 1 && !attached.Data.Any(field => field.Name == "path"),
+            "raw evidence path was exposed");
+    }
+
+    private static void ExpectEvidenceFailure(Action action, string expected)
+    {
+        try { action(); throw new InvalidOperationException("evidence failure was not rejected"); }
+        catch (InvalidOperationException exception) { Equal(expected, exception.Message, "evidence failure code"); }
+    }
+
     private static BridgeOperationCompatibilityKey TestCompatibility(string sourceBuild, long lifecycle,
         bool requiresReplacement)
     {
@@ -901,6 +960,14 @@ internal static class Program
             StringComparison.Ordinal), "selection descriptor changed");
         Check(commands["LOAD_GAME"].StartsWith("PotentiallyDestructive|Simulation|False|name|",
             StringComparison.Ordinal), "load descriptor changed");
+
+        BridgeRequest harmonyRequest = Request("harmony-targeted", BridgeRuntime.SessionId);
+        harmonyRequest.Command = "HARMONY_PATCHES";
+        harmonyRequest.Argument = "limit=1";
+        BridgeResult invalidHarmony = BridgeDiagnostics.HarmonyPatches(new BridgeExecutionContext(harmonyRequest,
+            null, () => false));
+        Equal(BridgeStatus.INVALID_ARGUMENT, invalidHarmony.Status, "Harmony selector is required");
+
     }
 
     private static void EventJournalConcurrentAccess()

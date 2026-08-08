@@ -19,7 +19,7 @@ namespace RimWorldDevBridge
             string path = BridgePaths.SafeOutputPath("Captures", name + ".state");
             List<string> lines = BuildCapture(context);
             byte[] bytes = Encoding.UTF8.GetBytes(string.Join("\n", lines));
-            File.WriteAllBytes(path, bytes);
+            BridgeEvidenceStore.WriteAtomicFile(path, bytes);
             return BridgeResult.Ok("core.captureState").Add("capture", name).Add("path", path)
                 .Add("records", lines.Count).Add("bytes", bytes.Length).Add("sha256", Sha256(bytes));
         }
@@ -31,6 +31,23 @@ namespace RimWorldDevBridge
             catch (Exception exception) { return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "invalid_diff_options", exception.Message); }
             string beforeName = BridgeDiagnostics.SafeArtifactName(BridgeProtocol.Value(options, "before"), null);
             string afterName = BridgeDiagnostics.SafeArtifactName(BridgeProtocol.Value(options, "after"), null);
+            string beforeEvidence = BridgeProtocol.Value(options, "beforeEvidenceId");
+            string afterEvidence = BridgeProtocol.Value(options, "afterEvidenceId");
+            if (!string.IsNullOrWhiteSpace(beforeEvidence) || !string.IsNullOrWhiteSpace(afterEvidence))
+            {
+                if (string.IsNullOrWhiteSpace(beforeEvidence) || string.IsNullOrWhiteSpace(afterEvidence))
+                    return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "evidence_handles_required");
+                try
+                {
+                    BridgeEvidenceStore store = new BridgeEvidenceStore(Path.Combine(BridgePaths.UserRoot, "Evidence"));
+                    return DiffText(store.ReadText(request, beforeEvidence), store.ReadText(request, afterEvidence),
+                        beforeEvidence, afterEvidence, options);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    return BridgeResult.Fail(BridgeStatus.FORBIDDEN, exception.Message);
+                }
+            }
             if (beforeName == null || afterName == null)
                 return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "capture_names_required");
             string beforePath = BridgePaths.SafeOutputPath("Captures", beforeName + ".state");
@@ -40,8 +57,14 @@ namespace RimWorldDevBridge
                     .Add("beforeExists", File.Exists(beforePath)).Add("afterExists", File.Exists(afterPath));
             if (new FileInfo(beforePath).Length > 8 * 1024 * 1024 || new FileInfo(afterPath).Length > 8 * 1024 * 1024)
                 return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "capture_too_large");
-            Dictionary<string, string> before = CaptureDictionary(beforePath);
-            Dictionary<string, string> after = CaptureDictionary(afterPath);
+            return DiffText(File.ReadAllText(beforePath), File.ReadAllText(afterPath), beforeName, afterName, options);
+        }
+
+        private static BridgeResult DiffText(string beforeText, string afterText, string beforeName, string afterName,
+            Dictionary<string, string> options)
+        {
+            Dictionary<string, string> before = CaptureDictionaryText(beforeText);
+            Dictionary<string, string> after = CaptureDictionaryText(afterText);
             List<string> keys = before.Keys.Union(after.Keys).OrderBy(value => value, StringComparer.Ordinal).ToList();
             int limit = BridgeProtocol.ParseBoundedInt(BridgeProtocol.Value(options, "limit"), 100, 1, 500);
             List<string> changes = new List<string>();
@@ -92,8 +115,14 @@ namespace RimWorldDevBridge
 
         private static Dictionary<string, string> CaptureDictionary(string path)
         {
+            return CaptureDictionaryText(File.ReadAllText(path));
+        }
+
+        private static Dictionary<string, string> CaptureDictionaryText(string text)
+        {
             Dictionary<string, string> result = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (string line in File.ReadAllLines(path))
+            foreach (string line in (text ?? string.Empty).Split(new[] { '\r', '\n' },
+                StringSplitOptions.RemoveEmptyEntries))
             {
                 int split = line.IndexOf('=');
                 if (split > 0) result[line.Substring(0, split)] = line.Substring(split + 1);

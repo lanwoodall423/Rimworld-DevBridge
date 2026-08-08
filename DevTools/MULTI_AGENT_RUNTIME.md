@@ -130,3 +130,26 @@ fingerprint-bound deployment, adapter reload, authorization mechanism, evidence
 types, and platform restrictions. Future multi-runtime behavior is not
 advertised. External or manually started RimWorld processes remain fail-closed
 and cannot bootstrap managed ownership.
+
+## Stage 3 Bounded Diagnostics and Evidence
+
+The supported diagnostic surface is typed and bounded. It includes capability
+discovery, screenshots, semantic state capture/diff, paged logs, targeted Harmony
+inspection, feature-test discovery/execution, and runtime/deployment/build/loaded
+fingerprint status. Harmony inspection requires a specific type and method and may
+optionally filter assembly, owner, and patch type; it never enumerates every patched
+method in the process.
+
+Diagnostic artifacts return opaque `evidence-*` handles, never source paths. Evidence
+is copied atomically beneath the configured evidence root, hashed after publication,
+redacted where applicable, bounded to 8 MiB and 5000 items, and retained with bounded
+metadata. Handles bind operation, slot, process/session/lifecycle, deployment,
+artifact, loaded-assembly, and authorization identities. Wrong-operation, stale
+session, mismatched slot/fingerprint, traversal, reparse-point, tampered, and
+out-of-root evidence is rejected with stable errors.
+
+Screenshots and other non-mutating diagnostics do not require a write lease merely
+because they are expensive. Feature-test execution remains serialized mutation work
+and requires its existing idempotency, confirmation, and lease controls. MCP exposes
+the same typed schemas and reports pagination, evidence handles, terminal state,
+cleanup, and next actions without exposing paths or credentials.

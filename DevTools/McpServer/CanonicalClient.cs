@@ -28,6 +28,130 @@ public sealed class CanonicalClient
         return RunAsync(arguments, correlationId, timeoutMs, cancellationToken, false, false);
     }
 
+    public Task<McpToolResponse> DiscoverCapabilitiesAsync(string correlationId, int timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        return InvokeDiagnosticAsync("call", "CAPABILITIES", null, null, correlationId, timeoutMs, cancellationToken);
+    }
+
+    public Task<McpToolResponse> CaptureScreenshotAsync(string? name, string? operationId, string correlationId,
+        int timeoutMs, CancellationToken cancellationToken)
+    {
+        return InvokeDiagnosticAsync("read", "SCREENSHOT", name, operationId, correlationId, timeoutMs,
+            cancellationToken);
+    }
+
+    public Task<McpToolResponse> CaptureStateAsync(string? name, string? operationId, string correlationId,
+        int timeoutMs, CancellationToken cancellationToken)
+    {
+        return InvokeDiagnosticAsync("read", "CAPTURE_STATE", name, operationId, correlationId, timeoutMs,
+            cancellationToken);
+    }
+
+    public Task<McpToolResponse> DiffStateAsync(string beforeEvidenceId, string afterEvidenceId,
+        int limit, string? operationId, string correlationId, int timeoutMs, CancellationToken cancellationToken)
+    {
+        if (!SafeId(beforeEvidenceId) || !SafeId(afterEvidenceId))
+            return Task.FromResult(McpToolResponse.Error("evidence_handle_invalid", "Evidence handles are invalid.", correlationId));
+        if (limit < 1 || limit > 500)
+            return Task.FromResult(McpToolResponse.Error("diff_limit_invalid", "Diff limit must be between 1 and 500.", correlationId));
+        var argument = $"beforeEvidenceId={beforeEvidenceId};afterEvidenceId={afterEvidenceId};limit={limit}";
+        return InvokeDiagnosticAsync("read", "DIFF_STATE", argument, operationId, correlationId, timeoutMs,
+            cancellationToken);
+    }
+
+    public Task<McpToolResponse> GetLogsAsync(string? category, string? filter, int limit, string? cursor,
+        string? operationId, string correlationId, int timeoutMs, CancellationToken cancellationToken)
+    {
+        if (!SafeText(category, 64, true) || !SafeText(filter, 256, true) || !SafeText(cursor, 256, true))
+            return Task.FromResult(McpToolResponse.Error("log_filter_invalid", "The log filter is invalid.", correlationId));
+        if (limit < 1 || limit > 500)
+            return Task.FromResult(McpToolResponse.Error("log_limit_invalid", "Log limit must be between 1 and 500.", correlationId));
+        var argument = string.Join(";", new[]
+        {
+            string.IsNullOrWhiteSpace(category) ? null : "category=" + category,
+            string.IsNullOrWhiteSpace(filter) ? null : "filter=" + filter,
+            "limit=" + limit,
+            string.IsNullOrWhiteSpace(cursor) ? null : "cursor=" + cursor
+        }.Where(value => value != null));
+        return InvokeDiagnosticAsync("read", "LOG_DELTA", argument, operationId, correlationId, timeoutMs,
+            cancellationToken);
+    }
+
+    public Task<McpToolResponse> InspectHarmonyAsync(string? assembly, string? owner, string? method,
+        string? patchType, int limit, string? cursor, string? operationId, string correlationId, int timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        if (!SafeText(assembly, 256, true) || !SafeText(owner, 256, true) || !SafeText(method, 512, true) ||
+            !SafeText(patchType, 64, true) || !SafeText(cursor, 256, true))
+            return Task.FromResult(McpToolResponse.Error("harmony_filter_invalid", "The Harmony filter is invalid.", correlationId));
+        if (limit < 1 || limit > 200)
+            return Task.FromResult(McpToolResponse.Error("harmony_limit_invalid", "Harmony limit must be between 1 and 200.", correlationId));
+        var argument = string.Join(";", new[]
+        {
+            string.IsNullOrWhiteSpace(assembly) ? null : "assembly=" + assembly,
+            string.IsNullOrWhiteSpace(owner) ? null : "owner=" + owner,
+            string.IsNullOrWhiteSpace(method) ? null : "method=" + method,
+            string.IsNullOrWhiteSpace(patchType) ? null : "patchType=" + patchType,
+            "limit=" + limit,
+            string.IsNullOrWhiteSpace(cursor) ? null : "cursor=" + cursor
+        }.Where(value => value != null));
+        return InvokeDiagnosticAsync("read", "HARMONY_PATCHES", argument, operationId, correlationId, timeoutMs,
+            cancellationToken);
+    }
+
+    public Task<McpToolResponse> DiscoverFeatureTestsAsync(string? operationId, string correlationId,
+        int timeoutMs, CancellationToken cancellationToken)
+    {
+        return InvokeDiagnosticAsync("read", "FEATURE_TESTS", null, operationId, correlationId, timeoutMs,
+            cancellationToken);
+    }
+
+    public Task<McpToolResponse> RunFeatureTestsAsync(string? suite, string? test, string? operationId,
+        string idempotencyKey, string correlationId, int timeoutMs, CancellationToken cancellationToken)
+    {
+        if (!SafeText(suite, 128, true) || !SafeText(test, 256, true) || !SafeId(idempotencyKey))
+            return Task.FromResult(McpToolResponse.Error("feature_test_input_invalid", "The feature-test input is invalid.", correlationId));
+        var argument = string.Join(";", new[]
+        {
+            string.IsNullOrWhiteSpace(suite) ? null : "suite=" + suite,
+            string.IsNullOrWhiteSpace(test) ? null : "test=" + test
+        }.Where(value => value != null));
+        var values = DiagnosticValues("RUN_FEATURE_TESTS", argument, operationId);
+        values.Add("--idempotency-key=" + idempotencyKey);
+        values.Add("--allow-expensive");
+        return InvokeAsync("mutate", values, correlationId, timeoutMs, cancellationToken);
+    }
+
+    public Task<McpToolResponse> GetFingerprintStatusAsync(string correlationId, int timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        return InvokeDiagnosticAsync("read", "STATUS", null, null, correlationId, timeoutMs, cancellationToken);
+    }
+
+    private Task<McpToolResponse> InvokeDiagnosticAsync(string operation, string command, string? argument,
+        string? operationId, string correlationId, int timeoutMs, CancellationToken cancellationToken)
+    {
+        var values = DiagnosticValues(command, argument, operationId);
+        values.Add("--allow-expensive");
+        return InvokeAsync(operation, values, correlationId, timeoutMs, cancellationToken);
+    }
+
+    private static List<string> DiagnosticValues(string command, string? argument, string? operationId)
+    {
+        var values = new List<string> { "--command=" + command };
+        if (!string.IsNullOrWhiteSpace(argument)) values.Add("--argument=" + argument);
+        if (!string.IsNullOrWhiteSpace(operationId)) values.Add("--operation-id=" + operationId);
+        return values;
+    }
+
+    private static bool SafeId(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 256 &&
+        value.All(character => char.IsLetterOrDigit(character) || character is '.' or '-' or '_' or ':');
+
+    private static bool SafeText(string? value, int maximum, bool allowEmpty) =>
+        (allowEmpty || !string.IsNullOrWhiteSpace(value)) && value != null && value.Length <= maximum &&
+        value.All(character => !char.IsControl(character) && character != ';' && character != '|');
+
     private async Task<McpToolResponse> RunAsync(IReadOnlyList<string> arguments, string correlationId,
         int timeoutMs, CancellationToken cancellationToken, bool includeClientRoots, bool parseJson)
     {

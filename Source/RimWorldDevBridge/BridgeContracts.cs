@@ -102,6 +102,7 @@ namespace RimWorldDevBridge
         private const int MaximumFields = 512;
         private const int MaximumLines = 1024;
         private const int MaximumWarnings = 64;
+        private const int MaximumEvidence = 32;
         public string RequestId { get; set; }
         public string CorrelationId { get; set; }
         public string AgentId { get; set; }
@@ -155,6 +156,7 @@ namespace RimWorldDevBridge
         public List<string> EvidenceTypes { get; } = new List<string>();
         public string AuthorizationMechanism { get; set; }
         public List<string> PlatformRestrictions { get; } = new List<string>();
+        public List<BridgeEvidenceHandle> Evidence { get; } = new List<BridgeEvidenceHandle>();
         public string Provider { get; set; } = "core";
         public string ProviderVersion { get; set; } = BridgeProtocol.BridgeVersion;
         public BridgeCommandMode Mode { get; set; } = BridgeCommandMode.PureRead;
@@ -261,6 +263,26 @@ namespace RimWorldDevBridge
             changed |= BoundList(MutationClasses, 64, 128);
             changed |= BoundList(EvidenceTypes, 64, 128);
             changed |= BoundList(PlatformRestrictions, 256, 128);
+            if (Evidence.Count > MaximumEvidence)
+            {
+                Evidence.RemoveRange(MaximumEvidence, Evidence.Count - MaximumEvidence);
+                changed = true;
+            }
+            for (int i = Evidence.Count - 1; i >= 0; i--)
+            {
+                if (Evidence[i] == null) { Evidence.RemoveAt(i); changed = true; continue; }
+                Evidence[i].EvidenceId = BridgeText.Bound(Evidence[i].EvidenceId, 64);
+                Evidence[i].EvidenceKind = BridgeText.Bound(Evidence[i].EvidenceKind, 64);
+                Evidence[i].OperationId = BridgeText.Bound(Evidence[i].OperationId, 256);
+                Evidence[i].RuntimeSlotId = BridgeText.Bound(Evidence[i].RuntimeSlotId, 128);
+                Evidence[i].ProcessStartIdentity = BridgeText.Bound(Evidence[i].ProcessStartIdentity, 256);
+                Evidence[i].SessionId = BridgeText.Bound(Evidence[i].SessionId, 256);
+                Evidence[i].DeploymentId = BridgeText.Bound(Evidence[i].DeploymentId, 256);
+                Evidence[i].ArtifactFingerprint = BridgeText.Bound(Evidence[i].ArtifactFingerprint, 256);
+                Evidence[i].LoadedAssemblyFingerprint = BridgeText.Bound(Evidence[i].LoadedAssemblyFingerprint, 256);
+                Evidence[i].AuthorizationReference = BridgeText.Bound(Evidence[i].AuthorizationReference, 256);
+                Evidence[i].Sha256 = BridgeText.Bound(Evidence[i].Sha256, 128);
+            }
             changed |= BoundProperty(RequestId, 256, out string requestId); RequestId = requestId;
             changed |= BoundProperty(CorrelationId, 256, out string correlationId); CorrelationId = correlationId;
             changed |= BoundProperty(AgentId, 128, out string agentId); AgentId = agentId;

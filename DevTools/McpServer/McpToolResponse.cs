@@ -30,6 +30,9 @@ public sealed record McpToolResponse
     public string DesiredState { get; init; } = "";
     public string RuntimeSlotId { get; init; } = "";
     public string DeploymentId { get; init; } = "";
+    public string CoreFingerprint { get; init; } = "";
+    public string AdapterFingerprint { get; init; } = "";
+    public string BuildFingerprint { get; init; } = "";
     public string ArtifactFingerprint { get; init; } = "";
     public string LoadedAssemblyFingerprint { get; init; } = "";
     public int Pid { get; init; }
@@ -50,6 +53,7 @@ public sealed record McpToolResponse
     public int SupportedRuntimeSlotCount { get; init; }
     public bool ConcurrentReadDiagnostics { get; init; }
     public string AuthorizationMechanism { get; init; } = "";
+    public IReadOnlyList<McpEvidenceHandle> Evidence { get; init; } = Array.Empty<McpEvidenceHandle>();
     public JsonElement? Data { get; init; }
 
     public static McpToolResponse FromJson(JsonElement root, string correlationId)
@@ -90,6 +94,9 @@ public sealed record McpToolResponse
             DesiredState = ReadString(root, "desiredState") ?? "",
             RuntimeSlotId = ReadString(root, "runtimeSlotId") ?? "",
             DeploymentId = ReadString(root, "deploymentId") ?? "",
+            CoreFingerprint = ReadString(root, "coreFingerprint") ?? ReadDataString(root, "coreFingerprint") ?? "",
+            AdapterFingerprint = ReadString(root, "adapterFingerprint") ?? ReadDataString(root, "adapterFingerprint") ?? "",
+            BuildFingerprint = ReadString(root, "buildFingerprint") ?? ReadDataString(root, "buildFingerprint") ?? "",
             ArtifactFingerprint = ReadString(root, "artifactFingerprint") ?? "",
             LoadedAssemblyFingerprint = ReadString(root, "loadedAssemblyFingerprint") ?? "",
             Pid = ReadInt(root, "pid", ReadInt(root, "processId", 0)),
@@ -110,6 +117,7 @@ public sealed record McpToolResponse
             SupportedRuntimeSlotCount = ReadInt(root, "supportedRuntimeSlotCount", 0),
             ConcurrentReadDiagnostics = ReadBool(root, "concurrentReadDiagnostics"),
             AuthorizationMechanism = McpRedaction.RedactText(ReadString(root, "authorizationMechanism") ?? ""),
+            Evidence = ReadEvidence(root),
             Data = redactedRoot
         };
     }
@@ -154,6 +162,23 @@ public sealed record McpToolResponse
             value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
+    private static string? ReadDataString(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty("data", out var data)) return null;
+        if (data.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in data.EnumerateArray())
+            {
+                string? itemName = ReadString(item, "name") ?? ReadString(item, "Name");
+                if (string.Equals(itemName, name, StringComparison.OrdinalIgnoreCase))
+                    return ReadString(item, "value") ?? ReadString(item, "Value");
+            }
+        }
+        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty(name, out var value))
+            return value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString();
+        return null;
+    }
+
     private static bool ReadBool(JsonElement root, string name, bool fallback = false)
     {
         return root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) &&
@@ -172,6 +197,52 @@ public sealed record McpToolResponse
         return root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) &&
             value.TryGetInt64(out var parsed) ? parsed : 0;
     }
+
+    private static IReadOnlyList<McpEvidenceHandle> ReadEvidence(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("evidence", out var values) ||
+            values.ValueKind != JsonValueKind.Array) return Array.Empty<McpEvidenceHandle>();
+        return values.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).Take(32)
+            .Select(item => new McpEvidenceHandle
+            {
+                EvidenceId = ReadString(item, "evidenceId") ?? "",
+                EvidenceKind = ReadString(item, "evidenceKind") ?? "",
+                OperationId = ReadString(item, "operationId") ?? "",
+                RuntimeSlotId = ReadString(item, "runtimeSlotId") ?? "",
+                ProcessId = ReadInt(item, "processId", ReadInt(item, "pid", 0)),
+                ProcessStartIdentity = ReadString(item, "processStartIdentity") ?? "",
+                SessionId = ReadString(item, "sessionId") ?? "",
+                LifecycleGeneration = ReadLong(item, "lifecycleGeneration"),
+                DeploymentId = ReadString(item, "deploymentId") ?? "",
+                ArtifactFingerprint = ReadString(item, "artifactFingerprint") ?? "",
+                LoadedAssemblyFingerprint = ReadString(item, "loadedAssemblyFingerprint") ?? "",
+                AuthorizationReference = McpRedaction.RedactText(ReadString(item, "authorizationReference") ?? ""),
+                Sha256 = ReadString(item, "sha256") ?? "",
+                SizeBytes = ReadLong(item, "sizeBytes"),
+                ItemCount = ReadInt(item, "itemCount", 0),
+                Redacted = ReadBool(item, "redacted", true)
+            }).ToArray();
+    }
+}
+
+public sealed record McpEvidenceHandle
+{
+    public string EvidenceId { get; init; } = "";
+    public string EvidenceKind { get; init; } = "";
+    public string OperationId { get; init; } = "";
+    public string RuntimeSlotId { get; init; } = "";
+    public int ProcessId { get; init; }
+    public string ProcessStartIdentity { get; init; } = "";
+    public string SessionId { get; init; } = "";
+    public long LifecycleGeneration { get; init; }
+    public string DeploymentId { get; init; } = "";
+    public string ArtifactFingerprint { get; init; } = "";
+    public string LoadedAssemblyFingerprint { get; init; } = "";
+    public string AuthorizationReference { get; init; } = "";
+    public string Sha256 { get; init; } = "";
+    public long SizeBytes { get; init; }
+    public int ItemCount { get; init; }
+    public bool Redacted { get; init; }
 }
 
 internal static class McpRedaction

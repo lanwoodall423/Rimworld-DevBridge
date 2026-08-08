@@ -317,7 +317,10 @@ namespace RimWorldDevBridge
 
         internal static BridgeResult Screenshot(BridgeExecutionContext context)
         {
-            string name = SafeArtifactName(context.Request.Argument, "screenshot-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")) + ".png";
+            string safeName = SafeArtifactName(context.Request.Argument,
+                "screenshot-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff"));
+            if (safeName == null) return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "screenshot_name_invalid");
+            string name = safeName + ".png";
             return CaptureScreenshot(new Rect(0f, 0f, Screen.width, Screen.height), Screen.width,
                 Screen.height, name, "core.screenshot");
         }
@@ -335,11 +338,17 @@ namespace RimWorldDevBridge
                 !int.TryParse(BridgeProtocol.Value(options, "y"), out int y) ||
                 !int.TryParse(BridgeProtocol.Value(options, "width"), out int width) ||
                 !int.TryParse(BridgeProtocol.Value(options, "height"), out int height) ||
-                x < 0 || y < 0 || width < 1 || height < 1 || width > Screen.width ||
-                height > Screen.height || x > Screen.width - width || y > Screen.height - height)
+                x < 0 || y < 0 || width < 1 || height < 1)
                 return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "invalid_screenshot_region");
-            string name = SafeArtifactName(BridgeProtocol.Value(options, "name"),
-                "region-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")) + ".png";
+            int screenWidth = Screen.width;
+            int screenHeight = Screen.height;
+            if (width > screenWidth || height > screenHeight || x > screenWidth - width ||
+                y > screenHeight - height)
+                return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "invalid_screenshot_region");
+            string safeName = SafeArtifactName(BridgeProtocol.Value(options, "name"),
+                "region-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff"));
+            if (safeName == null) return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "screenshot_name_invalid");
+            string name = safeName + ".png";
             return CaptureScreenshot(new Rect(x, y, width, height), width, height, name,
                 "core.screenshotRegion").Add("x", x).Add("y", y);
         }
@@ -354,10 +363,10 @@ namespace RimWorldDevBridge
                 image.ReadPixels(source, 0, 0, false);
                 image.Apply(false, false);
                 byte[] bytes = image.EncodeToPNG();
-                File.WriteAllBytes(path, bytes);
+                BridgeEvidenceStore.WriteAtomicFile(path, bytes);
                 return BridgeResult.Ok(schema).Add("path", path).Add("bytes", bytes.Length)
                     .Add("sha256", BridgeDiagnosticArtifacts.Sha256(bytes)).Add("width", width).Add("height", height)
-                    .WithMutation("wrote screenshot artifact");
+                    .Add("artifactWritten", true);
             }
             finally { UnityEngine.Object.Destroy(image); }
         }
@@ -391,22 +400,53 @@ namespace RimWorldDevBridge
 
         internal static BridgeResult HarmonyPatches(BridgeExecutionContext context)
         {
-            BridgeQuery query = Query(context.Request, out BridgeResult failure);
-            if (failure != null) return failure;
-            List<MethodBase> methods = Harmony.GetAllPatchedMethods()
-                .Where(method => Matches(query.Filter, method.DeclaringType?.FullName, method.Name))
-                .OrderBy(method => method.DeclaringType?.FullName).ThenBy(method => method.Name).ToList();
-            BridgeResult result = Paged("core.harmonyPatches", context.Request, query, methods.Count);
-            foreach (MethodBase method in methods.Skip(query.Offset).Take(query.Limit))
+            Dictionary<string, string> options;
+            try { options = BridgeProtocol.ParseOptions((context.Request.Argument ?? string.Empty).Replace(';', '&')); }
+            catch (Exception exception) { return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "invalid_harmony_options", exception.Message); }
+            string methodSelector = BridgeProtocol.Value(options, "method");
+            if (string.IsNullOrWhiteSpace(methodSelector))
+                return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "harmony_method_required");
+            int split = methodSelector.LastIndexOf('.');
+            if (split <= 0 || split == methodSelector.Length - 1)
+                return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "harmony_method_invalid");
+            string typeName = methodSelector.Substring(0, split);
+            string methodName = methodSelector.Substring(split + 1);
+            Type type = AccessTools.TypeByName(typeName);
+            MethodBase method = type == null ? null : AccessTools.Method(type, methodName);
+            if (method == null) return BridgeResult.Fail(BridgeStatus.NOT_FOUND, "harmony_method_not_found");
+            string assembly = BridgeProtocol.Value(options, "assembly");
+            if (!string.IsNullOrWhiteSpace(assembly) && !string.Equals(
+                method.DeclaringType?.Assembly?.GetName().Name, assembly, StringComparison.OrdinalIgnoreCase))
+                return BridgeResult.Fail(BridgeStatus.NOT_FOUND, "harmony_assembly_mismatch");
+            Patches patches = Harmony.GetPatchInfo(method);
+            if (patches == null) return BridgeResult.Ok("core.harmonyPatches").Add("method", methodSelector)
+                .Add("matched", false);
+            string owner = BridgeProtocol.Value(options, "owner");
+            if (!string.IsNullOrWhiteSpace(owner) && !patches.Owners.Contains(owner))
+                return BridgeResult.Fail(BridgeStatus.NOT_FOUND, "harmony_owner_not_found");
+            int limit = BridgeProtocol.ParseBoundedInt(BridgeProtocol.Value(options, "limit"), 100, 1, 200);
+            string patchType = BridgeProtocol.Value(options, "patchType");
+            int selected = patchType?.ToLowerInvariant() switch
             {
-                Patches patches = Harmony.GetPatchInfo(method);
-                result.AddLine("method=" + BridgeText.Clean(method.DeclaringType?.FullName) + "." + method.Name +
-                    " owners:" + BridgeText.Clean(string.Join(",", patches == null
-                        ? Enumerable.Empty<string>() : patches.Owners)) +
-                    " prefixes:" + (patches?.Prefixes.Count ?? 0) + " postfixes:" + (patches?.Postfixes.Count ?? 0) +
-                    " transpilers:" + (patches?.Transpilers.Count ?? 0) + " finalizers:" + (patches?.Finalizers.Count ?? 0));
-            }
-            FinishPage(result, context.Request, query, methods.Count);
+                "prefix" => patches.Prefixes.Count,
+                "postfix" => patches.Postfixes.Count,
+                "transpiler" => patches.Transpilers.Count,
+                "finalizer" => patches.Finalizers.Count,
+                null or "" => patches.Prefixes.Count + patches.Postfixes.Count + patches.Transpilers.Count +
+                    patches.Finalizers.Count,
+                _ => -1
+            };
+            if (selected < 0) return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "harmony_patch_type_invalid");
+            BridgeResult result = BridgeResult.Ok("core.harmonyPatches").Add("method", methodSelector)
+                .Add("assembly", method.DeclaringType?.Assembly?.GetName().Name)
+                .Add("owners", string.Join(",", patches.Owners)).Add("matched", selected > 0)
+                .Add("prefixes", patches.Prefixes.Count).Add("postfixes", patches.Postfixes.Count)
+                .Add("transpilers", patches.Transpilers.Count).Add("finalizers", patches.Finalizers.Count)
+                .Add("limit", limit);
+            result.AddLine("method=" + BridgeText.Clean(methodSelector) + " owners:" +
+                BridgeText.Clean(string.Join(",", patches.Owners)) + " prefixes:" + patches.Prefixes.Count +
+                " postfixes:" + patches.Postfixes.Count + " transpilers:" + patches.Transpilers.Count +
+                " finalizers:" + patches.Finalizers.Count);
             return result;
         }
 
