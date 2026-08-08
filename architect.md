@@ -491,3 +491,6 @@ fingerprints, PID/process start identity, session, lifecycle/progress, terminal 
 recovery fields, capacity, and `keepRunning`. These fields are passed through the
 bridge protocol, canonical client, and MCP response schema without changing protocol
 10 or schema `v10.1-typed-core`.
+## Stage 4 Artifact and Adapter Lifecycle
+
+The serialized runtime lane now has trusted artifact and adapter lifecycle contracts. Registered builds and validated prebuilt artifacts produce content/provenance-bound identities; deployment uses scoped locks, isolated staging, exact manifest verification, atomic activation, and durable rollback metadata. Activation selection may reuse only an exact managed session, reload only a proven reloadable adapter, or request managed replacement. External ownership is always a refusal path.

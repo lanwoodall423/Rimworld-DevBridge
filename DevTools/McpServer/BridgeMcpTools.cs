@@ -481,6 +481,99 @@ public sealed class BridgeMcpTools
             agentId, clientInstanceId, participantId, cancellationToken);
     }
 
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Validate the registered adapter descriptor and its bounded local manifest inputs without publishing or loading it.")]
+    public Task<McpToolResponse> ValidateAdapterAsync(
+        [Description("Owner-controlled adapter repository path.")] string repositoryRoot,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsSafeText(repositoryRoot, 512))
+            return Task.FromResult(McpToolResponse.Error("adapter_repository_invalid", "The adapter repository path is invalid.", correlation));
+        return _client.ValidateAdapterAsync(repositoryRoot, correlation, _options.DefaultTimeoutMs, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Build or validate a caller-provided artifact through the registered trusted project provider; arbitrary shell commands are not accepted." )]
+    public Task<McpToolResponse> BuildTrustedArtifactAsync(
+        string operationId, string runtimeSlotId, string? configuration = null,
+        string? targetFramework = null, string? prebuiltArtifactPath = null,
+        string? correlationId = null, CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsSafeId(operationId) || !IsSafeId(runtimeSlotId) ||
+            (!string.IsNullOrWhiteSpace(configuration) && !IsSafeId(configuration)) ||
+            (!string.IsNullOrWhiteSpace(targetFramework) && !IsSafeId(targetFramework)) ||
+            (!string.IsNullOrWhiteSpace(prebuiltArtifactPath) && !IsSafeText(prebuiltArtifactPath, 1024)))
+            return Task.FromResult(McpToolResponse.Error("trusted_build_input_invalid",
+                "The trusted build identity is invalid.", correlation));
+        return _client.BuildTrustedArtifactAsync(operationId, runtimeSlotId, configuration, targetFramework,
+            prebuiltArtifactPath, correlation, _options.DefaultTimeoutMs, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Publish a validated owner adapter through the trusted registered adapter publisher; this is not a public release operation.")]
+    public Task<McpToolResponse> PublishAdapterAsync(
+        [Description("Owner-controlled adapter repository path.")] string repositoryRoot,
+        [Description("Serialized publication operation identity.")] string operationId,
+        [Description("Managed runtime slot identity.")] string runtimeSlotId,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsSafeText(repositoryRoot, 512) || !IsSafeId(operationId) || !IsSafeId(runtimeSlotId))
+            return Task.FromResult(McpToolResponse.Error("adapter_publication_input_invalid", "The adapter publication identity is invalid.", correlation));
+        return _client.PublishAdapterAsync(repositoryRoot, operationId, runtimeSlotId, correlation,
+            _options.DefaultTimeoutMs, cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Select adapter reuse, supported reload, managed replacement, or external-process refusal from exact runtime identities.")]
+    public Task<McpToolResponse> SelectAdapterActivationAsync(
+        string runtimeSlotId, string? operationId = null, string? correlationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsSafeId(runtimeSlotId) || (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId)))
+            return Task.FromResult(McpToolResponse.Error("adapter_activation_input_invalid", "The activation identity is invalid.", correlation));
+        return _client.ActivateAdapterAsync(operationId, runtimeSlotId, correlation, _options.DefaultTimeoutMs,
+            cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Reload the adapter only when the current capability and write authorization permit the serialized reload lane.")]
+    public Task<McpToolResponse> ReloadAdapterAsync(
+        string leaseToken, string? operationId = null, string? correlationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsSafeText(leaseToken, 512) || (!string.IsNullOrWhiteSpace(operationId) && !IsSafeId(operationId)))
+            return Task.FromResult(McpToolResponse.Error("adapter_reload_input_invalid", "The reload identity is invalid.", correlation));
+        return _client.ReloadAdapterAsync(operationId, leaseToken, correlation, _options.DefaultTimeoutMs,
+            cancellationToken);
+    }
+
+    [McpServerTool(ReadOnly = false, Destructive = false, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Rollback the current managed deployment to its verified previous manifest using the serialized mutation lane.")]
+    public Task<McpToolResponse> RollbackAdapterAsync(
+        string runtimeSlotId, string deploymentId, string operationId, string leaseToken,
+        string idempotencyKey, string? correlationId = null, CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsSafeId(runtimeSlotId) || !IsSafeId(deploymentId) || !IsSafeId(operationId) ||
+            !IsSafeText(leaseToken, 512) || !IsSafeId(idempotencyKey))
+            return Task.FromResult(McpToolResponse.Error("adapter_rollback_input_invalid", "The rollback identity is invalid.", correlation));
+        return _client.RollbackAdapterAsync(runtimeSlotId, deploymentId, operationId, leaseToken,
+            idempotencyKey, correlation, _options.DefaultTimeoutMs, cancellationToken);
+    }
+
     private Task<McpToolResponse> InvokeBoundedDiagnostic(string command, string? argument, string? operationId,
         int timeoutMs, string? correlationId, string? agentId, string? clientInstanceId, string? participantId,
         CancellationToken cancellationToken)

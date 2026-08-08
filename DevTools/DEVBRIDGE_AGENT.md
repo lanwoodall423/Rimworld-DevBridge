@@ -110,3 +110,6 @@ authorization/capacity waits, running/recovery, terminal timeout, and cleanup st
 `CAPABILITIES` before relying on a behavior; it does not advertise parallel-runtime orchestration.
 Waiting work owns no runtime or mutation lease. A manual or externally owned process cannot establish
 managed ownership from its observed PID or caller-supplied labels.
+## Stage 4 Trusted Builds and Adapters
+
+Builds use the registered project provider with isolated operation output, source/dirty/toolchain/dependency fingerprints, compiler diagnostics, and exact artifact hashes. Prebuilt artifacts must match the requested provenance and output set. Deployment is staged, verified, atomically activated, and rollback-capable. Adapter reload is capability-gated; otherwise a coordinator-owned managed replacement is required. No MCP tool invokes arbitrary shell commands, and attached processes remain fail-closed.

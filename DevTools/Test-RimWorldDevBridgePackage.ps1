@@ -21,6 +21,8 @@ $expectedFiles = @(
     'DevTools/DEVBRIDGE_AGENT.md',
     'DevTools/Send-RimWorldBridge.ps1',
     'DevTools/devbridge.ps1',
+    'DevTools/Build-TrustedRimWorldArtifact.ps1',
+    'Build/registered-builds.json',
     '1.6/Assemblies/RimWorldDevBridge.dll',
     'RestartCoordinator/RimWorldDevBridge.RestartCoordinator.exe'
 )

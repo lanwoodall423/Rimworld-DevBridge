@@ -129,6 +129,79 @@ public sealed class CanonicalClient
         return InvokeDiagnosticAsync("read", "STATUS", null, null, correlationId, timeoutMs, cancellationToken);
     }
 
+    public Task<McpToolResponse> ValidateAdapterAsync(string repositoryRoot, string correlationId, int timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        if (!SafeText(repositoryRoot, 512, false))
+            return Task.FromResult(McpToolResponse.Error("adapter_repository_invalid",
+                "The adapter repository path is invalid.", correlationId));
+        return InvokeAsync("adapter", new[] { "validate", "--repo-root=" + repositoryRoot }, correlationId,
+            timeoutMs, cancellationToken);
+    }
+
+    public Task<McpToolResponse> BuildTrustedArtifactAsync(string operationId, string runtimeSlotId,
+        string? configuration, string? targetFramework, string? prebuiltArtifactPath, string correlationId,
+        int timeoutMs, CancellationToken cancellationToken)
+    {
+        if (!SafeId(operationId) || !SafeId(runtimeSlotId) ||
+            (!string.IsNullOrWhiteSpace(configuration) && !SafeId(configuration)) ||
+            (!string.IsNullOrWhiteSpace(targetFramework) && !SafeId(targetFramework)) ||
+            (!string.IsNullOrWhiteSpace(prebuiltArtifactPath) && !SafeText(prebuiltArtifactPath, 1024, false)))
+            return Task.FromResult(McpToolResponse.Error("trusted_build_input_invalid",
+                "The trusted build identity is invalid.", correlationId));
+        var values = new List<string> { "--operation-id=" + operationId,
+            "--runtime-slot-id=" + runtimeSlotId };
+        if (!string.IsNullOrWhiteSpace(configuration)) values.Add("--configuration=" + configuration);
+        if (!string.IsNullOrWhiteSpace(targetFramework)) values.Add("--target-framework=" + targetFramework);
+        if (!string.IsNullOrWhiteSpace(prebuiltArtifactPath)) values.Add("--prebuilt-artifact-path=" + prebuiltArtifactPath);
+        return InvokeAsync("build", values, correlationId, timeoutMs, cancellationToken);
+    }
+
+    public Task<McpToolResponse> PublishAdapterAsync(string repositoryRoot, string operationId,
+        string runtimeSlotId, string correlationId, int timeoutMs, CancellationToken cancellationToken)
+    {
+        if (!SafeText(repositoryRoot, 512, false) || !SafeId(operationId) || !SafeId(runtimeSlotId))
+            return Task.FromResult(McpToolResponse.Error("adapter_repository_invalid",
+                "The adapter publication identity is invalid.", correlationId));
+        return InvokeAsync("adapter", new[] { "publish", "--repo-root=" + repositoryRoot,
+            "--operation-id=" + operationId, "--runtime-slot-id=" + runtimeSlotId }, correlationId,
+            timeoutMs, cancellationToken);
+    }
+
+    public Task<McpToolResponse> ActivateAdapterAsync(string? operationId, string? runtimeSlotId,
+        string correlationId, int timeoutMs, CancellationToken cancellationToken)
+    {
+        if (!SafeText(operationId, 256, true) || !SafeId(runtimeSlotId))
+            return Task.FromResult(McpToolResponse.Error("adapter_activation_input_invalid",
+                "The adapter activation identity is invalid.", correlationId));
+        return InvokeAsync("adapter", new[] { "activate", "--operation-id=" + (operationId ?? string.Empty),
+            "--runtime-slot-id=" + runtimeSlotId }, correlationId, timeoutMs, cancellationToken);
+    }
+
+    public Task<McpToolResponse> ReloadAdapterAsync(string? operationId, string? leaseToken,
+        string correlationId, int timeoutMs, CancellationToken cancellationToken)
+    {
+        if (!SafeText(operationId, 256, true) || !SafeText(leaseToken, 512, true))
+            return Task.FromResult(McpToolResponse.Error("adapter_reload_input_invalid",
+                "The adapter reload identity is invalid.", correlationId));
+        return InvokeAsync("adapter", new[] { "reload", "--operation-id=" + (operationId ?? string.Empty),
+            "--lease-token=" + (leaseToken ?? string.Empty) }, correlationId, timeoutMs, cancellationToken);
+    }
+
+    public Task<McpToolResponse> RollbackAdapterAsync(string runtimeSlotId, string deploymentId,
+        string operationId, string leaseToken, string idempotencyKey, string correlationId, int timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        if (!SafeId(runtimeSlotId) || !SafeId(deploymentId) || !SafeId(operationId) ||
+            !SafeText(leaseToken, 512, false) || !SafeId(idempotencyKey))
+            return Task.FromResult(McpToolResponse.Error("adapter_rollback_input_invalid",
+                "The adapter rollback identity is invalid.", correlationId));
+        return InvokeAsync("adapter", new[] { "rollback", "--runtime-slot-id=" + runtimeSlotId,
+            "--deployment-id=" + deploymentId, "--operation-id=" + operationId,
+            "--lease-token=" + leaseToken, "--idempotency-key=" + idempotencyKey }, correlationId,
+            timeoutMs, cancellationToken);
+    }
+
     private Task<McpToolResponse> InvokeDiagnosticAsync(string operation, string command, string? argument,
         string? operationId, string correlationId, int timeoutMs, CancellationToken cancellationToken)
     {

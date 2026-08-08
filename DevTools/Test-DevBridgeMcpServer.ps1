@@ -72,7 +72,7 @@ try {
     Send-Message @{ jsonrpc = '2.0'; id = 2; method = 'tools/list'; params = @{} }
     $tools = Read-Message
     $toolNames = @($tools.result.tools | ForEach-Object { $_.name })
-    foreach ($name in @('ensure_bridge_ready', 'ensure_runtime_goal', 'get_runtime_goal_status', 'wait_for_goal', 'cancel_runtime_goal', 'checkpoint_runtime_goal', 'resume_runtime_goal', 'get_bridge_status', 'get_fresh_context', 'list_bridge_capabilities', 'run_read_only_query', 'discover_diagnostic_capabilities', 'capture_screenshot', 'capture_screenshot_region', 'capture_state', 'diff_state', 'get_diagnostic_logs', 'inspect_harmony', 'discover_feature_tests', 'run_registered_feature_test', 'get_runtime_fingerprint_status', 'validate_owner_adapter', 'request_managed_restart', 'wait_for_runtime', 'list_human_reviews', 'create_human_review', 'resolve_human_review', 'get_resume_checkpoint')) {
+    foreach ($name in @('ensure_bridge_ready', 'ensure_runtime_goal', 'get_runtime_goal_status', 'wait_for_goal', 'cancel_runtime_goal', 'checkpoint_runtime_goal', 'resume_runtime_goal', 'get_bridge_status', 'get_fresh_context', 'list_bridge_capabilities', 'run_read_only_query', 'discover_diagnostic_capabilities', 'capture_screenshot', 'capture_screenshot_region', 'capture_state', 'diff_state', 'get_diagnostic_logs', 'inspect_harmony', 'discover_feature_tests', 'run_registered_feature_test', 'get_runtime_fingerprint_status', 'build_trusted_artifact', 'validate_owner_adapter', 'validate_adapter', 'publish_adapter', 'select_adapter_activation', 'reload_adapter', 'rollback_adapter', 'request_managed_restart', 'wait_for_runtime', 'list_human_reviews', 'create_human_review', 'resolve_human_review', 'get_resume_checkpoint')) {
         Assert-True ($toolNames -contains $name) "missing MCP tool $name"
     }
     $ensureTool = @($tools.result.tools | Where-Object name -eq 'ensure_bridge_ready')[0]
@@ -86,6 +86,12 @@ try {
     Assert-True ($diagnosticTool.annotations.readOnlyHint -eq $true -and $diagnosticTool.annotations.destructiveHint -eq $false) 'screenshot annotations are not truthful'
     $featureTool = @($tools.result.tools | Where-Object name -eq 'run_registered_feature_test')[0]
     Assert-True ($featureTool.annotations.readOnlyHint -eq $false -and $featureTool.annotations.destructiveHint -eq $false) 'feature-test annotations are not truthful'
+    $publishTool = @($tools.result.tools | Where-Object name -eq 'publish_adapter')[0]
+    Assert-True ($publishTool.annotations.readOnlyHint -eq $false -and $publishTool.annotations.destructiveHint -eq $false) 'adapter publication annotations are not truthful'
+    $buildTool = @($tools.result.tools | Where-Object name -eq 'build_trusted_artifact')[0]
+    Assert-True ($buildTool.annotations.readOnlyHint -eq $false -and $buildTool.annotations.destructiveHint -eq $false) 'trusted build annotations are not truthful'
+    $rollbackTool = @($tools.result.tools | Where-Object name -eq 'rollback_adapter')[0]
+    Assert-True ($rollbackTool.annotations.readOnlyHint -eq $false -and $rollbackTool.annotations.destructiveHint -eq $false) 'adapter rollback annotations are not truthful'
     foreach ($tool in $tools.result.tools) {
         Assert-True ($null -ne $tool.inputSchema -and $null -ne $tool.outputSchema) "tool schema is incomplete: $($tool.name)"
         Assert-True ($null -ne $tool.annotations.readOnlyHint -and $null -ne $tool.annotations.destructiveHint -and $null -ne $tool.annotations.openWorldHint) "tool annotations are incomplete: $($tool.name)"

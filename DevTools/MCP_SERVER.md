@@ -293,3 +293,6 @@ Every diagnostic tool has bounded selectors, limits, deadlines, cancellation, st
 error codes, and machine-readable pagination/next-action fields. No diagnostic tool
 performs arbitrary reflection, shell execution, open-ended file reads, or multi-runtime
 orchestration.
+## Stage 4 Artifact Tools
+
+The MCP adapter exposes bounded trusted-build and adapter lifecycle tools. Build inputs select only the registered project and may validate a provenance-bound prebuilt artifact; they do not accept shell commands. Adapter publication, activation selection, reload, and rollback carry operation and runtime-slot identities and use serialized safety annotations. Reuse requires exact deployment and loaded fingerprints; external-process paths return refusal rather than control.
