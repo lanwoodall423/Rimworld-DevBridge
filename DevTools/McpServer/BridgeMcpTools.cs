@@ -77,6 +77,35 @@ public sealed class BridgeMcpTools
         return _client.InvokeAsync("goal", values, correlation, timeoutMs, cancellationToken);
     }
 
+    [McpServerTool(ReadOnly = false, Destructive = true, OpenWorld = false, Idempotent = true,
+        UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
+    [Description("Run the registered build-to-verification workflow: validate, build or verify a prebuilt artifact, deploy atomically, establish the managed test-ready runtime, load the configured save or fixture, run registered tests, collect evidence, and return one durable terminal result." )]
+    public Task<McpToolResponse> EnsureBuildToVerificationAsync(
+        [Description("Stable durable goal identifier.")] string goalId,
+        [Description("Configured development save path; provide this or fixtureId.")] string? savePath = null,
+        [Description("Registered fixture/setup identity; provide this or savePath.")] string? fixtureId = null,
+        [Description("Optional provenance-bound prebuilt artifact path validated by the trusted provider.")] string? prebuiltArtifactPath = null,
+        [Description("Bounded total workflow timeout in milliseconds.")] int timeoutMs = 600000,
+        [Description("Bounded no-progress timeout in milliseconds.")] int noProgressTimeoutMs = 120000,
+        [Description("Caller correlation identifier.")] string? correlationId = null,
+        [Description("Explicit logical agent identity; labels never grant authorization.")] string? agentId = null,
+        [Description("Stable client-instance identity for reconnect and quota accounting.")] string? clientInstanceId = null,
+        [Description("Participant identity for this durable workflow.")] string? participantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var correlation = Correlation(correlationId);
+        if (!IsSafeId(goalId) || (string.IsNullOrWhiteSpace(savePath) && string.IsNullOrWhiteSpace(fixtureId)) ||
+            (!string.IsNullOrWhiteSpace(savePath) && !IsOptionalText(savePath, 1024)) ||
+            (!string.IsNullOrWhiteSpace(fixtureId) && !IsSafeId(fixtureId)) ||
+            (!string.IsNullOrWhiteSpace(prebuiltArtifactPath) && !IsOptionalText(prebuiltArtifactPath, 1024)))
+            return Task.FromResult(McpToolResponse.Error("workflow_input_invalid", "Provide a safe savePath or fixtureId.", correlation));
+        if (!TryBounds(timeoutMs, 1000, 600000, "timeoutMs", correlation, out var error) ||
+            !TryBounds(noProgressTimeoutMs, 1000, 600000, "noProgressTimeoutMs", correlation, out error))
+            return Task.FromResult(error!);
+        return _client.EnsureBuildToVerificationAsync(goalId, savePath, fixtureId, prebuiltArtifactPath, timeoutMs,
+            noProgressTimeoutMs, agentId, clientInstanceId, participantId, correlation, cancellationToken);
+    }
+
     [McpServerTool(ReadOnly = true, Destructive = false, OpenWorld = false, Idempotent = true,
         UseStructuredContent = true, OutputSchemaType = typeof(McpToolResponse))]
     [Description("Read durable runtime-goal progress, identity, postcondition, and recovery state without starting or stopping RimWorld.")]

@@ -82,7 +82,7 @@ function Get-SourceSnapshot([string]$root) {
 
 function Get-OutputMap([string]$root) {
     $files = @(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object {
-        $_.Name -notin @('build.manifest.json', 'artifact.manifest.json') -and
+        $_.Name -notin @('build.manifest.json', 'artifact.manifest.json', 'artifact.manifest.txt') -and
         $_.FullName -notmatch '\\(bin|obj)(\\|$)'
     } | Sort-Object FullName)
     $map = [ordered]@{}
@@ -97,11 +97,60 @@ function Get-OutputMap([string]$root) {
 
 function Get-ArtifactFingerprint($manifest) {
     $outputs = ($manifest.outputs.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';'
-    Get-TextHash (($manifest.projectId, $manifest.operationId, $manifest.agentId,
-        $manifest.clientInstanceId, $manifest.sourceRevision, $manifest.dirtySourceFingerprint,
-        $manifest.configuration, $manifest.targetFramework, $manifest.toolchainFingerprint,
-        $manifest.dependencyFingerprint, $manifest.deploymentSlot, $manifest.loadedAssemblyFingerprint,
-        $outputs) -join "`n")
+    $assemblies = if ($manifest.assemblies) {
+        ($manifest.assemblies | Sort-Object relativePath | ForEach-Object {
+            "$($_.assemblyName)|$($_.assemblyVersion)|$($_.moduleVersionId)|$($_.sha256)|$($_.relativePath)"
+        }) -join "`n"
+    } else { '' }
+    Get-TextHash (($manifest.sourceRevision, $manifest.dirtySourceFingerprint,
+        $manifest.configuration, $manifest.targetFramework, $manifest.dependencyFingerprint,
+        $manifest.modFingerprint, $manifest.modLoadOrderFingerprint, $manifest.deploymentSlot,
+        $manifest.operationId, $manifest.agentId, $manifest.loadedAssemblyFingerprint,
+        $manifest.provenance, $manifest.buildProvider, $manifest.toolchainFingerprint,
+        $manifest.buildFingerprint, $outputs, $assemblies) -join "`n")
+}
+
+function Get-LoadedAssemblyFingerprint([string]$root, $outputs) {
+    $assemblies = @()
+    foreach ($output in $outputs.GetEnumerator() | Sort-Object Name) {
+        if ([IO.Path]::GetExtension($output.Name) -ne '.dll') { continue }
+        $path = Join-Path $root $output.Name
+        try {
+            $name = [Reflection.AssemblyName]::GetAssemblyName($path)
+            $loaded = [Reflection.Assembly]::ReflectionOnlyLoadFrom($path)
+            $assemblies += [ordered]@{
+                assemblyName = $name.Name; assemblyVersion = [string]$name.Version
+                moduleVersionId = [string]$loaded.ManifestModule.ModuleVersionId
+                sha256 = $output.Value; relativePath = $output.Name
+            }
+        }
+        catch { }
+    }
+    $script:LoadedAssemblyMetadata = @($assemblies)
+    if ($assemblies.Count -gt 0) {
+        return Get-TextHash (($assemblies | Sort-Object relativePath | ForEach-Object {
+            "$($_.assemblyName)|$($_.assemblyVersion)|$($_.moduleVersionId)|$($_.sha256)|$($_.relativePath)"
+        }) -join "`n")
+    }
+    return Get-TextHash ("no-assemblies`n" + (($outputs.GetEnumerator() | Sort-Object Name | ForEach-Object {
+        "$($_.Name)=$($_.Value)"
+    }) -join "`n"))
+}
+
+function Write-ArtifactManifestText([string]$root, $manifest) {
+    $lines = @(
+        "schemaVersion=1", "projectId=$($manifest.projectId)", "operationId=$($manifest.operationId)",
+        "agentId=$($manifest.agentId)", "clientInstanceId=$($manifest.clientInstanceId)",
+        "sourceRevision=$($manifest.sourceRevision)", "dirtySourceFingerprint=$($manifest.dirtySourceFingerprint)",
+        "configuration=$($manifest.configuration)", "targetFramework=$($manifest.targetFramework)",
+        "dependencyFingerprint=$($manifest.dependencyFingerprint)", "modFingerprint=$($manifest.modFingerprint)",
+        "modLoadOrderFingerprint=$($manifest.modLoadOrderFingerprint)", "deploymentSlot=$($manifest.deploymentSlot)",
+        "buildProvider=$($manifest.buildProvider)", "toolchainFingerprint=$($manifest.toolchainFingerprint)",
+        "buildFingerprint=$($manifest.buildFingerprint)", "loadedAssemblyFingerprint=$($manifest.loadedAssemblyFingerprint)",
+        "artifactFingerprint=$($manifest.artifactFingerprint)", "provenance=$($manifest.provenance)"
+    )
+    foreach ($output in $manifest.outputs.GetEnumerator() | Sort-Object Name) { $lines += "output=$($output.Name)|$($output.Value)" }
+    Set-Content -LiteralPath (Join-Path $root 'artifact.manifest.txt') -Value $lines -Encoding UTF8
 }
 
 try {
@@ -166,10 +215,20 @@ try {
                 dirtySourceFingerprint = $snapshot.dirtySourceFingerprint; configuration = $Configuration
                 targetFramework = $TargetFramework; toolchainFingerprint = Get-TextHash (($dotnet, (& $dotnet --version 2>$null)) -join '|')
                 dependencyFingerprint = Get-TextHash (($RimWorldManagedDir, $RimWorldHarmonyPath) -join '|')
-                deploymentSlot = $DeploymentSlot; outputs = $outputs; loadedAssemblyFingerprint = Get-TextHash (($outputs.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';')
+                modFingerprint = ''; modLoadOrderFingerprint = ''; deploymentSlot = $DeploymentSlot
+                buildProvider = 'dotnet-registered-project'; buildFingerprint = ''
+                producingOperationId = $OperationId; producingAgentId = $AgentId
+                provenance = "trusted-build|$ProjectId|$OperationId|$AgentId|$ClientInstanceId"
+                outputs = $outputs; assemblies = @()
             }
+            $manifest.loadedAssemblyFingerprint = Get-LoadedAssemblyFingerprint $buildRoot $outputs
+            $manifest.assemblies = @($script:LoadedAssemblyMetadata)
+            $manifest.buildFingerprint = Get-TextHash (($manifest.sourceRevision, $manifest.dirtySourceFingerprint,
+                $manifest.configuration, $manifest.targetFramework, $manifest.dependencyFingerprint,
+                $manifest.toolchainFingerprint) -join "`n")
             $manifest.artifactFingerprint = Get-ArtifactFingerprint $manifest
             $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $buildRoot 'artifact.manifest.json') -Encoding UTF8
+            Write-ArtifactManifestText $buildRoot $manifest
             $result = [ordered]@{ ok = $true; status = 'OK'; code = 'trusted_build_succeeded'; manifest = $manifest; artifactRoot = $buildRoot }
         }
     }

@@ -160,3 +160,20 @@ Trusted build requests are limited to registered projects and operation-isolated
 Deployment validates the complete source/output set before atomic activation, records the previous verified manifest for rollback, and holds a scoped renewable lock. Incompatible deployments queue or return structured capacity/conflict results. Adapter lifecycle actions validate, publish, select reuse/reload/replacement, reload only when capability discovery proves it is sufficient, and roll back only a verified previous manifest.
 
 The supported topology remains one coordinator, one managed slot, and one mutating workflow. Manual or externally owned processes are never claimed, restarted, reloaded, or terminated. The trusted build provider is fixed configuration; MCP cannot execute arbitrary shell commands.
+
+## Stage 5 Registered Verification Workflow
+
+`build-to-verification-v1` is the only registered autonomous workflow. It validates
+inputs, builds or validates a prebuilt artifact, reserves serialized capacity, deploys
+atomically, selects reuse/reload/replacement, proves `process_ready`, `bridge_ready`,
+`map_loading`, `map_ready`, and `test_ready`, loads a configured save or a registered
+`.rws` fixture, performs registered setup/tests, captures evidence, cleans owned build
+outputs, and returns one durable terminal report.
+
+The workflow records completed, skipped, denied, failed, and not-run phases. Readiness
+requires the exact slot, PID/start identity, session, lifecycle, profile/configuration,
+deployment/artifact/loaded fingerprints, current game/map, playing state, known absence
+of blocking long events, advancing ticks, and matching save/map identities. Repeated
+observations do not extend no-progress deadlines. Missing fixtures fail with a stable
+terminal result rather than being reported as loaded. Waiting for authorization or
+capacity holds no runtime or mutation lease; retries are bounded and idempotent.

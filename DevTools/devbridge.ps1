@@ -2015,7 +2015,8 @@ function Try-OpenGoalLock([string] $path) {
 }
 
 function Set-GoalProperty($state, [string] $name, $value) {
-    if ($state.PSObject.Properties[$name]) { $state.$name = $value }
+    if ($state -is [System.Collections.IDictionary]) { $state[$name] = $value }
+    elseif ($state.PSObject.Properties[$name]) { $state.$name = $value }
     else { $state | Add-Member -NotePropertyName $name -NotePropertyValue $value }
 }
 
@@ -2032,11 +2033,19 @@ function Write-GoalOperation([string] $userRoot, $state) {
 
 function New-GoalOperation([string] $goalId, [string] $desiredState, [string] $packageId,
     [int] $timeoutMs, [int] $noProgressTimeoutMs, [bool] $keepRunning,
-    [string] $agentId, [string] $clientInstanceId, [string] $participantId) {
+    [string] $agentId, [string] $clientInstanceId, [string] $participantId,
+    [string] $requestedWorkflow = "runtime-goal-v1") {
     $now = [DateTime]::UtcNow
     return [ordered]@{
         schema = 1
         operationKind = "runtime_goal"
+        requestedWorkflow = $requestedWorkflow
+        workflowVersion = if ($requestedWorkflow -eq "build-to-verification-v1") { 1 } else { 0 }
+        completedPhases = @()
+        skippedPhases = @()
+        deniedPhases = @()
+        failedPhases = @()
+        notRunPhases = @()
         goalId = $goalId
         operationId = "goal-" + [Guid]::NewGuid().ToString("N")
         agentId = $agentId
@@ -2063,8 +2072,29 @@ function New-GoalOperation([string] $goalId, [string] $desiredState, [string] $p
         nextAction = "goal wait --goal-id $goalId"
         resourcesReleased = $false
         contextFresh = $false
+        readinessState = "process_ready"
         cancellationRequested = $false
         evidence = @()
+        cleanupStatus = "not_started"
+        terminalResultCode = $null
+        terminalResultDetail = $null
+        artifactRoot = $null
+        artifactManifestPath = $null
+        prebuiltArtifactPath = $null
+        sourceRevision = $null
+        dirtySourceFingerprint = $null
+        buildFingerprint = $null
+        artifactFingerprint = $null
+        loadedAssemblyFingerprint = $null
+        deploymentId = $null
+        runtimeSlotId = $null
+        savePath = $null
+        fixtureId = $null
+        fixtureStagedPath = $null
+        gameIdentity = $null
+        saveIdentity = $null
+        mapId = $null
+        testResult = $null
     }
 }
 
@@ -2077,7 +2107,7 @@ function Test-GoalOwner($state, [string] $agentId, [string] $clientInstanceId, [
 function Get-GoalResponse($state, [string] $correlationId = $null) {
     if ($null -eq $state) { return New-ErrorResult "goal_not_found" "The durable goal operation was not found." }
     $result = [ordered]@{}
-    foreach ($property in @("ok", "code", "message", "correlationId", "goalId", "operationId", "agentId", "clientInstanceId", "participantId", "operationState", "phase", "desiredState", "packageId", "startedUtc", "updatedUtc", "progressSequence", "pid", "sessionId", "lifecycleGeneration", "coreFingerprint", "cycleId", "ticket", "contextFresh", "recoverable", "requiredAction", "waitFor", "keepRunning", "retrySafe", "operatorActionRequired", "nextAction", "resourcesReleased", "evidence", "details")) {
+    foreach ($property in @("ok", "code", "message", "correlationId", "goalId", "operationId", "agentId", "clientInstanceId", "participantId", "operationState", "phase", "desiredState", "packageId", "requestedWorkflow", "workflowVersion", "completedPhases", "skippedPhases", "deniedPhases", "failedPhases", "notRunPhases", "packageId", "startedUtc", "updatedUtc", "progressSequence", "pid", "processStartIdentity", "sessionId", "lifecycleGeneration", "coreFingerprint", "cycleId", "ticket", "contextFresh", "readinessState", "recoverable", "requiredAction", "waitFor", "keepRunning", "retrySafe", "operatorActionRequired", "nextAction", "resourcesReleased", "cleanupStatus", "terminalResultCode", "terminalResultDetail", "artifactRoot", "artifactManifestPath", "prebuiltArtifactPath", "sourceRevision", "dirtySourceFingerprint", "buildFingerprint", "artifactFingerprint", "loadedAssemblyFingerprint", "deploymentId", "runtimeSlotId", "savePath", "fixtureId", "gameIdentity", "saveIdentity", "mapId", "testResult", "evidence", "details")) {
         if ($state -is [System.Collections.IDictionary] -and $state.Contains($property)) { $result[$property] = $state[$property] }
         elseif ($state.PSObject.Properties[$property]) { $result[$property] = $state.$property }
     }
@@ -2140,7 +2170,7 @@ function Wait-GoalOperation([string] $userRoot, [string] $goalId, [int] $timeout
             $ownerError.correlationId = $correlationId
             return $ownerError
         }
-        if ($state -and [string]$state.operationState -in @("succeeded", "failed", "cancelled", "checkpointed")) {
+        if ($state -and [string]$state.operationState -in @("succeeded", "failed", "denied", "timed_out", "cancelled", "checkpointed")) {
             return Get-GoalResponse $state $correlationId
         }
         Start-Sleep -Milliseconds 100
@@ -2161,6 +2191,578 @@ function Wait-GoalOperation([string] $userRoot, [string] $goalId, [int] $timeout
     return $result
 }
 
+function Add-WorkflowPhase($state, [string] $phase) {
+    $completed = @($state.completedPhases)
+    if ($completed -notcontains $phase) { $completed += $phase }
+    Set-GoalProperty $state "completedPhases" $completed
+}
+
+function Set-WorkflowPhase($state, [string] $phase, [string] $code, [string] $waitFor = "none",
+    [string] $nextAction = "none", [string] $operationState = "running") {
+    Set-GoalProperty $state "phase" $phase
+    Set-GoalProperty $state "code" $code
+    Set-GoalProperty $state "waitFor" $waitFor
+    Set-GoalProperty $state "nextAction" $nextAction
+    Set-GoalProperty $state "operationState" $operationState
+    Set-GoalProperty $state "updatedUtc" ([DateTime]::UtcNow.ToString("o"))
+    Write-GoalDriverState $script:WorkflowUserRoot $state | Out-Null
+}
+
+function Get-WorkflowValues([string[]] $values, [string] $bridgeRoot, [string] $userRoot,
+    [string] $agentId, [string] $clientId, [string] $participantId, [string] $operationId,
+    [string] $goalId) {
+    $result = @("--bridge-root", $bridgeRoot, "--user-root", $userRoot, "--agent-id", $agentId,
+        "--client-instance-id", $clientId, "--participant-id", $participantId,
+        "--operation-id", $operationId, "--goal-id", $goalId, "--requested-workflow", "build-to-verification-v1",
+        "--desired-state", "test_ready", "--target-postcondition", "test_ready")
+    foreach ($name in @("--client-credential", "--connection-session-id", "--lease-token", "--idempotency-key",
+        "--managed-profile", "--configuration-fingerprint", "--save-path", "--fixture-id", "--prebuilt-artifact-path",
+        "--coordinator-path", "--runtime-slot-id", "--no-progress-timeout-ms")) {
+        $value = Get-Value $values $name
+        if (-not [string]::IsNullOrWhiteSpace([string]$value)) { $result += @($name, $value) }
+    }
+    return $result
+}
+
+function Get-WorkflowLease([string] $userRoot, [string[]] $values, [string] $session,
+    [string] $agentId, [string] $clientId) {
+    return Get-LeaseToken $userRoot (Get-Value $values "--lease-token") $session $agentId $clientId
+}
+
+function Resolve-WorkflowFixturePath([string] $userRoot, [string] $fixtureId) {
+    if ([string]::IsNullOrWhiteSpace($userRoot) -or -not (Test-GoalId $fixtureId)) { return $null }
+    $fixtureRoot = Join-Path $userRoot "Coordination\fixtures"
+    $candidate = Join-Path $fixtureRoot ($fixtureId + ".rws")
+    try {
+        $root = [IO.Path]::GetFullPath($fixtureRoot).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        $path = [IO.Path]::GetFullPath($candidate)
+        if (-not $path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+        return $path
+    } catch { return $null }
+}
+
+function Stage-WorkflowFixture([string] $userRoot, [string] $fixtureId, $state) {
+    $source = Resolve-WorkflowFixturePath $userRoot $fixtureId
+    if ([string]::IsNullOrWhiteSpace($source)) { throw "workflow_fixture_not_found" }
+    $saveRoot = Join-Path $userRoot "Saves"
+    [IO.Directory]::CreateDirectory($saveRoot) | Out-Null
+    $saveName = "DevBridgeFixture-" + $fixtureId
+    $target = Join-Path $saveRoot ($saveName + ".rws")
+    if (Test-Path -LiteralPath $target -PathType Leaf) {
+        if ([string]$state.fixtureStagedPath -ne $target) { throw "workflow_fixture_target_exists" }
+        Set-GoalProperty $state "savePath" $saveName
+        Set-GoalProperty $state "fixtureStagedPath" $target
+        return $saveName
+    }
+    $temporary = $target + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
+    try {
+        Copy-Item -LiteralPath $source -Destination $temporary -Force -ErrorAction Stop
+        Move-Item -LiteralPath $temporary -Destination $target -Force -ErrorAction Stop
+    }
+    catch {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue }
+        throw "workflow_fixture_stage_failed"
+    }
+    Set-GoalProperty $state "savePath" $saveName
+    Set-GoalProperty $state "fixtureStagedPath" $target
+    return $saveName
+}
+
+function Remove-WorkflowBuildOutput($state) {
+    $artifactRoot = [string]$state.artifactRoot
+    $userRoot = [string]$script:WorkflowUserRoot
+    $operationId = [string]$state.operationId
+    if ([string]::IsNullOrWhiteSpace($artifactRoot) -or
+        [string]::IsNullOrWhiteSpace($userRoot) -or [string]::IsNullOrWhiteSpace($operationId)) { return $true }
+    try {
+        $trustedRoot = [IO.Path]::GetFullPath((Join-Path $userRoot "Coordination\trusted-builds"))
+        $artifactFull = [IO.Path]::GetFullPath($artifactRoot)
+        $operationRoot = [IO.Path]::GetFullPath((Join-Path $trustedRoot $operationId))
+        if (($artifactFull -eq $operationRoot -or $artifactFull.StartsWith($operationRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) -and
+            (Test-Path -LiteralPath $artifactFull)) {
+            Remove-Item -LiteralPath $artifactFull -Recurse -Force -ErrorAction Stop
+        }
+        return $true
+    } catch { return $false }
+}
+
+function Remove-WorkflowStagedFixture($state) {
+    $fixtureStagedPath = [string]$state.fixtureStagedPath
+    $userRoot = [string]$script:WorkflowUserRoot
+    if ([string]::IsNullOrWhiteSpace($fixtureStagedPath) -or [string]::IsNullOrWhiteSpace($userRoot)) { return $true }
+    try {
+        $saveRoot = [IO.Path]::GetFullPath((Join-Path $userRoot "Saves")).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        $fixtureFull = [IO.Path]::GetFullPath($fixtureStagedPath)
+        if ($fixtureFull.StartsWith($saveRoot, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $fixtureFull)) {
+            Remove-Item -LiteralPath $fixtureFull -Force -ErrorAction Stop
+        }
+        return $true
+    } catch { return $false }
+}
+
+function Invoke-RegisteredBuildBounded([string] $scriptPath, [string[]] $arguments, [int] $timeoutMs) {
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = "powershell.exe"
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $parts = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $scriptPath) + @($arguments)
+    $startInfo.Arguments = (($parts | ForEach-Object {
+        '"' + ([string]$_).Replace('"', '\"') + '"'
+    }) -join " ")
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) { return [ordered]@{ timedOut = $false; exitCode = 1; output = @() } }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $completed = $process.WaitForExit($timeoutMs)
+        if (-not $completed) {
+            try { $process.Kill() } catch { }
+            return [ordered]@{ timedOut = $true; exitCode = 124; output = @("build_provider_timeout") }
+        }
+        $stdoutTask.Wait(); $stderrTask.Wait()
+        return [ordered]@{ timedOut = $false; exitCode = $process.ExitCode;
+            output = @($stdoutTask.Result -split "`r?`n" | Where-Object { $_ -ne "" }) +
+                @($stderrTask.Result -split "`r?`n" | Where-Object { $_ -ne "" }) }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
+function Set-WorkflowFailure($state, [string] $phase, [string] $code, [string] $detail,
+    [bool] $recoverable = $true) {
+    $phaseId = ([string]$phase).Trim().ToLowerInvariant()
+    Set-GoalProperty $state "operationState" "failed"
+    Set-GoalProperty $state "phase" "FAILED"
+    Set-GoalProperty $state "code" $code
+    Set-GoalProperty $state "terminalResultCode" $code
+    Set-GoalProperty $state "terminalResultDetail" (Redact-Text $detail)
+    Set-GoalProperty $state "details" (Redact-Text $detail)
+    Set-GoalProperty $state "recoverable" $recoverable
+    Set-GoalProperty $state "retrySafe" $true
+    Set-GoalProperty $state "nextAction" $(if ($recoverable) { "goal resume --goal-id $($state.goalId)" } else { "none" })
+    Set-GoalProperty $state "cleanupStatus" "pending"
+    if (@($state.failedPhases) -notcontains $phaseId) {
+        Set-GoalProperty $state "failedPhases" (@($state.failedPhases) + $phaseId)
+    }
+    Invoke-WorkflowFailureCleanup $state
+    $registeredPhases = @("validate_input", "build_artifact", "reserve_capacity", "deploy_artifact", "activate_runtime", "load_test_state", "wait_test_ready", "setup", "run_tests", "collect_evidence", "cleanup", "finalize")
+    Set-GoalProperty $state "notRunPhases" @($registeredPhases | Where-Object {
+        @($state.completedPhases) -notcontains $_ -and @($state.skippedPhases) -notcontains $_ -and
+            @($state.deniedPhases) -notcontains $_ -and @($state.failedPhases) -notcontains $_
+    })
+    Write-GoalDriverState $script:WorkflowUserRoot $state | Out-Null
+    return Get-GoalResponse $state
+}
+
+function Invoke-WorkflowFailureCleanup($state) {
+    $cleanupComplete = (Remove-WorkflowBuildOutput $state) -and (Remove-WorkflowStagedFixture $state)
+    $runtimeAcquired = @($state.completedPhases) -contains "deploy_artifact" -or
+        @($state.completedPhases) -contains "activate_runtime" -or [int]$state.pid -gt 0
+    if ($runtimeAcquired) {
+        $cleanupComplete = $false
+    }
+    Set-GoalProperty $state "cleanupStatus" $(if ($cleanupComplete) { "complete" } else { "pending" })
+    Set-GoalProperty $state "resourcesReleased" $cleanupComplete
+    if ($cleanupComplete) {
+        Add-WorkflowPhase $state "cleanup"
+    } elseif (@($state.failedPhases) -notcontains "cleanup") {
+        Set-GoalProperty $state "failedPhases" (@($state.failedPhases) + "cleanup")
+    }
+}
+
+function Set-WorkflowWaiting($state, [string] $phase, [string] $code, [string] $waitFor,
+    [string] $nextAction) {
+    Set-GoalProperty $state "operationState" "waiting_for_capacity"
+    Set-GoalProperty $state "phase" $phase
+    Set-GoalProperty $state "code" $code
+    Set-GoalProperty $state "waitFor" $waitFor
+    Set-GoalProperty $state "requiredAction" "none"
+    Set-GoalProperty $state "nextAction" $nextAction
+    Set-GoalProperty $state "recoverable" $true
+    Set-GoalProperty $state "retrySafe" $true
+    Set-GoalProperty $state "updatedUtc" ([DateTime]::UtcNow.ToString("o"))
+    Write-GoalDriverState $script:WorkflowUserRoot $state | Out-Null
+    return Get-GoalResponse $state
+}
+
+function Wait-WorkflowTestReady([string[]] $values, [string] $bridgeRoot, [string] $userRoot,
+    $state, $agent, $config, [DateTime] $deadline) {
+    if (@($state.completedPhases) -contains "wait_test_ready") { return $true }
+    Set-WorkflowPhase $state "WAIT_TEST_READY" "workflow_waiting_test_ready" "map" "goal wait --goal-id $($state.goalId)"
+    $ready = $false
+    $readySignature = [string]$state.readyObservationSignature
+    $lastReadyProgress = if ($state.lastProgressUtc) {
+        [DateTime]::Parse([string]$state.lastProgressUtc).ToUniversalTime()
+    } else { [DateTime]::UtcNow }
+    $workflowValues = Get-WorkflowValues $values $bridgeRoot $userRoot $agent.value $state.clientInstanceId $state.participantId $state.operationId $state.goalId
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
+        $context = Invoke-BridgeCommand "AGENT_CONTEXT" ("packageId=" + [string]$state.packageId) $workflowValues
+        $gameLoaded = [string](Get-GoalResultField $context "gameLoaded") -eq "true"
+        $mapReady = [string](Get-GoalResultField $context "mapReady") -eq "true"
+        $playing = [string](Get-GoalResultField $context "playing") -eq "true"
+        $currentGame = [string](Get-GoalResultField $context "currentGamePresent") -eq "true"
+        $currentMap = [string](Get-GoalResultField $context "currentMapPresent") -eq "true"
+        $longEventKnown = [string](Get-GoalResultField $context "blockingLongEventKnown") -eq "true"
+        $longEvent = [string](Get-GoalResultField $context "blockingLongEvent") -eq "true"
+        $tick = -1
+        [int]::TryParse([string](Get-GoalResultField $context "tick"), [ref]$tick) | Out-Null
+        $processStart = [string]$status.processStartIdentity
+        $session = [string]$status.session
+        $lifecycle = [long]$status.lifecycleGeneration
+        $loaded = [string]$status.loadedAssemblyFingerprint
+        $profileExpected = Get-Value $values "--managed-profile"
+        $profileActual = [string](Get-GoalResultField $context "managedProfile")
+        $profileMatch = [string]::IsNullOrWhiteSpace([string]$profileExpected) -or $profileActual -eq [string]$profileExpected
+        $configExpected = Get-Value $values "--configuration-fingerprint"
+        $configActual = [string](Get-GoalResultField $context "configurationFingerprint")
+        $configMatch = [string]::IsNullOrWhiteSpace([string]$configExpected) -or $configActual -eq [string]$configExpected
+        $saveExpected = [string]$state.saveIdentity
+        $saveActual = [string](Get-GoalResultField $context "saveIdentity")
+        $saveMatch = [string]::IsNullOrWhiteSpace($saveExpected) -or $saveActual -eq $saveExpected
+        $mapExpected = [string]$state.mapId
+        $mapActual = [string](Get-GoalResultField $context "mapId")
+        $mapMatch = [string]::IsNullOrWhiteSpace($mapExpected) -or $mapActual -eq $mapExpected
+        $ready = $status.available -and [int]$status.processId -gt 0 -and
+            -not [string]::IsNullOrWhiteSpace($processStart) -and -not [string]::IsNullOrWhiteSpace($session) -and
+            $lifecycle -ge 0 -and $gameLoaded -and $mapReady -and $currentGame -and $currentMap -and $playing -and
+            $longEventKnown -and -not $longEvent -and $tick -ge 0 -and $profileMatch -and $configMatch -and
+            $saveMatch -and $mapMatch -and
+            ([string]$status.runtimeSlotId -eq [string]$state.runtimeSlotId) -and
+            ([string]$status.artifactFingerprint -eq [string]$state.artifactFingerprint) -and
+            ($loaded -eq [string]$state.loadedAssemblyFingerprint)
+        $readinessState = if (-not $status.available -or [int]$status.processId -le 0) { "process_ready" }
+            elseif (-not $gameLoaded) { "bridge_ready" }
+            elseif (-not $mapReady) { "map_loading" }
+            elseif ($ready) { "test_ready" }
+            else { "map_ready" }
+        Set-GoalProperty $state "readinessState" $readinessState
+        $signature = "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|{11}|{12}|{13}|{14}|{15}|{16}" -f `
+            $status.processId, $processStart, $session, $lifecycle, $gameLoaded, $mapReady, $currentGame, $currentMap,
+            $playing, $longEventKnown, $longEvent, $tick, $profileActual, $configActual, $status.runtimeSlotId,
+            $status.artifactFingerprint, $loaded
+        if ($signature -ne $readySignature) {
+            $readySignature = $signature
+            $lastReadyProgress = [DateTime]::UtcNow
+            Set-GoalProperty $state "readyObservationSignature" $signature
+            Set-GoalProperty $state "progressSequence" ([int]$state.progressSequence + 1)
+            Set-GoalProperty $state "lastProgressUtc" $lastReadyProgress.ToString("o")
+            Write-GoalDriverState $userRoot $state | Out-Null
+        }
+        if ($ready) {
+            Set-GoalProperty $state "pid" ([int]$status.processId)
+            Set-GoalProperty $state "processStartIdentity" $processStart
+            Set-GoalProperty $state "sessionId" $session
+            Set-GoalProperty $state "lifecycleGeneration" $lifecycle
+            Set-GoalProperty $state "loadedAssemblyFingerprint" $loaded
+            Set-GoalProperty $state "contextFresh" $true
+            Add-WorkflowPhase $state "wait_test_ready"
+            Write-GoalDriverState $userRoot $state | Out-Null
+            return $true
+        }
+        if ([DateTime]::UtcNow - $lastReadyProgress -gt [TimeSpan]::FromMilliseconds([int]$state.noProgressTimeoutMs)) {
+            Set-WorkflowFailure $state "WAIT_TEST_READY" "workflow_no_progress_timeout" "The managed runtime observation did not advance." $true | Out-Null
+            return $false
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    Set-WorkflowFailure $state "WAIT_TEST_READY" "workflow_test_ready_timeout" "The managed runtime did not prove the requested test-ready identity." $true | Out-Null
+    return $false
+}
+
+function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [string] $userRoot,
+    $state, $agent, $config) {
+    $script:WorkflowUserRoot = $userRoot
+    $goalId = [string]$state.goalId
+    $operationId = [string]$state.operationId
+    $clientId = [string]$state.clientInstanceId
+    $participantId = [string]$state.participantId
+    $workflowValues = Get-WorkflowValues $values $bridgeRoot $userRoot $agent.value $clientId $participantId $operationId $goalId
+    $deadline = Get-GoalDeadline ([string]$state.overallDeadlineUtc) 600000
+    $savePath = Get-Value $values "--save-path"
+    if ([string]::IsNullOrWhiteSpace($savePath)) { $savePath = [string]$state.savePath }
+    $fixtureId = Get-Value $values "--fixture-id"
+    if ([string]::IsNullOrWhiteSpace($fixtureId)) { $fixtureId = [string]$state.fixtureId }
+    if ([string]::IsNullOrWhiteSpace($savePath) -and [string]::IsNullOrWhiteSpace($fixtureId)) {
+        return Set-WorkflowFailure $state "VALIDATE_INPUT" "workflow_test_state_required" "Supply --save-path or --fixture-id for the registered workflow." $false
+    }
+    if ([string]::IsNullOrWhiteSpace($savePath)) {
+        try { $savePath = Stage-WorkflowFixture $userRoot $fixtureId $state }
+        catch {
+            $fixtureCode = if ($_.Exception.Message -in @("workflow_fixture_target_exists", "workflow_fixture_stage_failed")) { $_.Exception.Message } else { "workflow_fixture_not_found" }
+            return Set-WorkflowFailure $state "LOAD_TEST_STATE" $fixtureCode "The configured fixture could not be staged into the managed save root." $false
+        }
+    }
+    Set-GoalProperty $state "savePath" $savePath
+    Set-GoalProperty $state "fixtureId" $fixtureId
+    if (-not (@($state.completedPhases) -contains "validate_input")) {
+        Set-WorkflowPhase $state "VALIDATE_INPUT" "workflow_input_validated"
+        Add-WorkflowPhase $state "validate_input"
+    }
+    if (-not (@($state.completedPhases) -contains "build_artifact")) {
+        Set-WorkflowPhase $state "BUILD_ARTIFACT" "workflow_build_in_progress" "build" "goal wait --goal-id $goalId"
+        $buildScript = Join-Path $PSScriptRoot "Build-TrustedRimWorldArtifact.ps1"
+        $buildRoot = Join-Path $userRoot ("Coordination\trusted-builds\" + $operationId)
+        $buildArgs = @("-ProjectId", "Lan.RimWorldDevBridge", "-OperationId", $operationId,
+            "-AgentId", $agent.value, "-ClientInstanceId", $clientId, "-OutputDirectory", $buildRoot,
+            "-SourceRoot", (Join-Path $PSScriptRoot ".."), "-Configuration", "Release",
+            "-DeploymentSlot", (Get-Value $values "--runtime-slot-id" "slot-default"), "-TargetFramework", "net472")
+    $prebuilt = Get-Value $values "--prebuilt-artifact-path"
+    if ([string]::IsNullOrWhiteSpace($prebuilt)) { $prebuilt = [string]$state.prebuiltArtifactPath }
+    Set-GoalProperty $state "prebuiltArtifactPath" $prebuilt
+        if (-not [string]::IsNullOrWhiteSpace($prebuilt)) { $buildArgs += @("-PrebuiltArtifactPath", $prebuilt) }
+        $buildRun = Invoke-RegisteredBuildBounded $buildScript $buildArgs 600000
+        $output = @($buildRun.output)
+        $build = $null
+        for ($index = $output.Count - 1; $index -ge 0 -and $null -eq $build; $index--) {
+            try { $build = $output[$index] | ConvertFrom-Json } catch { }
+        }
+        if ($buildRun.timedOut) {
+            return Set-WorkflowFailure $state "BUILD_ARTIFACT" "workflow_build_timeout" (($output -join "\n")) $true
+        }
+        if ($null -eq $build -or $build.ok -ne $true) {
+            return Set-WorkflowFailure $state "BUILD_ARTIFACT" "workflow_build_failed" (($output -join "\n")) $true
+        }
+        $manifest = $build.manifest
+        $manifestPath = Join-Path ([string]$build.artifactRoot) "artifact.manifest.txt"
+        Set-GoalProperty $state "artifactRoot" ([string]$build.artifactRoot)
+        Set-GoalProperty $state "artifactManifestPath" $manifestPath
+        foreach ($name in @("sourceRevision", "dirtySourceFingerprint", "buildFingerprint", "artifactFingerprint", "loadedAssemblyFingerprint")) {
+            if ($manifest.PSObject.Properties[$name]) { Set-GoalProperty $state $name ([string]$manifest.$name) }
+        }
+        Set-GoalProperty $state "runtimeSlotId" ([string]$manifest.deploymentSlot)
+        Set-GoalProperty $state "deploymentId" ("deployment-" + ([string]$manifest.artifactFingerprint).Substring(0, 16).ToLowerInvariant())
+        Set-GoalProperty $state "buildManifest" $manifest
+        Add-WorkflowPhase $state "build_artifact"
+        Write-GoalDriverState $userRoot $state | Out-Null
+    }
+    if (-not (@($state.completedPhases) -contains "reserve_capacity")) {
+        Set-WorkflowPhase $state "RESERVE_CAPACITY" "workflow_capacity_wait" "runtime" "goal wait --goal-id $goalId"
+        Add-WorkflowPhase $state "reserve_capacity"
+    }
+    if (-not (@($state.completedPhases) -contains "deploy_artifact")) {
+        $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
+        $lease = Get-WorkflowLease $userRoot $values ([string]$status.session) $agent.value $clientId
+        if ([string]::IsNullOrWhiteSpace($lease)) {
+            Set-WorkflowPhase $state "WAITING_FOR_AUTHORIZATION" "workflow_authorization_pending" "authorization" "grant the existing write lease, then retry goal wait"
+            Set-GoalProperty $state "operationState" "waiting_authorization"
+            Write-GoalDriverState $userRoot $state | Out-Null
+            return Get-GoalResponse $state
+        }
+        Set-WorkflowPhase $state "DEPLOY_ARTIFACT" "workflow_deployment_in_progress" "runtime" "goal wait --goal-id $goalId"
+        $deployValues = @($workflowValues + @("--runtime-slot-id", [string]$state.runtimeSlotId,
+            "--deployment-id", [string]$state.deploymentId, "--artifact-fingerprint", [string]$state.artifactFingerprint,
+            "--loaded-assembly-fingerprint", [string]$state.loadedAssemblyFingerprint,
+            "--operation-kind", "Deployment", "--manifest-path", [string]$state.artifactManifestPath))
+        $deploy = Invoke-BridgeCommand "DEPLOY_TRUSTED_ARTIFACT" ("manifestPath=" + [string]$state.artifactManifestPath) $deployValues $true ("deploy-" + $operationId) $lease $false
+        if ($deploy.status -notin @("OK", "PARTIAL")) {
+            if ([string]$deploy.code -in @("runtime_slot_capacity", "global_process_capacity", "client_capacity", "agent_capacity", "deployment_busy")) {
+                return Set-WorkflowWaiting $state "RESERVE_CAPACITY" ([string]$deploy.code) "runtime" "goal wait --goal-id $goalId"
+            }
+            return Set-WorkflowFailure $state "DEPLOY_ARTIFACT" ([string]$deploy.code) ([string]$deploy.message) $true
+        }
+        Add-WorkflowPhase $state "deploy_artifact"
+        Write-GoalDriverState $userRoot $state | Out-Null
+    }
+    if (-not (@($state.completedPhases) -contains "activate_runtime")) {
+        Set-WorkflowPhase $state "ACTIVATE_RUNTIME" "workflow_activation_in_progress" "bridge" "goal wait --goal-id $goalId"
+        $activationValues = @($workflowValues + @("--runtime-slot-id", [string]$state.runtimeSlotId,
+            "--deployment-id", [string]$state.deploymentId, "--artifact-fingerprint", [string]$state.artifactFingerprint,
+            "--loaded-assembly-fingerprint", [string]$state.loadedAssemblyFingerprint, "--operation-kind", "Activation"))
+        $plan = Invoke-BridgeCommand "ACTIVATION_PLAN" "" $activationValues
+        if ($plan.status -notin @("OK", "PARTIAL")) {
+            return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$plan.code) ([string]$plan.message) $true
+        }
+        $activationPath = [string](Get-GoalResultField $plan "activationPath")
+        Set-GoalProperty $state "activationPath" $activationPath
+        if ($activationPath -eq "ReuseManagedSession") {
+            Set-GoalProperty $state "activationCode" "managed_session_reused"
+        } elseif ($activationPath -eq "ReloadAdapter") {
+            $reloadStatus = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
+            $reloadLease = Get-WorkflowLease $userRoot $values ([string]$reloadStatus.session) $agent.value $clientId
+            if ([string]::IsNullOrWhiteSpace($reloadLease)) {
+                Set-WorkflowPhase $state "WAITING_FOR_AUTHORIZATION" "workflow_authorization_pending" "authorization" "grant the existing write lease, then retry goal wait" "waiting_authorization"
+                return Get-GoalResponse $state
+            }
+            $reload = Invoke-BridgeCommand "RELOAD_ADAPTERS" "" $activationValues $true ("reload-" + $operationId) $reloadLease $false
+            if ($reload.status -notin @("OK", "PARTIAL")) {
+                return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$reload.code) ([string]$reload.message) $true
+            }
+            Set-GoalProperty $state "activationCode" "adapter_reloaded"
+        } elseif ($activationPath -eq "ReplaceManagedProcess") {
+            $activationValues += @("--readiness", "map", "--target-postcondition", "test_ready", "--save-policy", "none", "--requires-new-process")
+            $activation = Invoke-RestartEnsure $activationValues
+            if ($activation.phase -eq "USER_RESTART_REQUIRED" -or $activation.ok -eq $false -and $activation.phase -eq "FAILED") {
+                return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$activation.reason) (($activation | ConvertTo-Json -Depth 6)) $true
+            }
+            Set-GoalProperty $state "ticket" ([string]$activation.ticket)
+            Set-GoalProperty $state "cycleId" ([string]$activation.cycleId)
+            Set-GoalProperty $state "activationCode" "managed_process_replaced"
+        } else {
+            return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" "workflow_activation_path_invalid" "The registered activation selector did not return a supported managed path." $false
+        }
+        Add-WorkflowPhase $state "activate_runtime"
+        Write-GoalDriverState $userRoot $state | Out-Null
+    }
+    if ([string]::IsNullOrWhiteSpace($savePath) -and -not (@($state.completedPhases) -contains "wait_test_ready")) {
+        Set-WorkflowPhase $state "WAIT_TEST_READY" "workflow_waiting_test_ready" "map" "goal wait --goal-id $goalId"
+        $ready = $false
+        $readySignature = [string]$state.readyObservationSignature
+        $lastReadyProgress = if ($state.lastProgressUtc) { [DateTime]::Parse([string]$state.lastProgressUtc).ToUniversalTime() } else { [DateTime]::UtcNow }
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
+            $context = Invoke-BridgeCommand "AGENT_CONTEXT" ("packageId=" + [string]$state.packageId) $workflowValues
+            $gameLoaded = [string](Get-GoalResultField $context "gameLoaded") -eq "true"
+            $mapReady = [string](Get-GoalResultField $context "mapReady") -eq "true"
+            $playing = [string](Get-GoalResultField $context "playing") -eq "true"
+            $currentGame = [string](Get-GoalResultField $context "currentGamePresent") -eq "true"
+            $currentMap = [string](Get-GoalResultField $context "currentMapPresent") -eq "true"
+            $longEventKnown = [string](Get-GoalResultField $context "blockingLongEventKnown") -eq "true"
+            $longEvent = [string](Get-GoalResultField $context "blockingLongEvent") -eq "true"
+            $tick = -1
+            [int]::TryParse([string](Get-GoalResultField $context "tick"), [ref]$tick) | Out-Null
+            $processStart = [string]$status.processStartIdentity
+            $session = [string]$status.session
+            $lifecycle = [long]$status.lifecycleGeneration
+            $loaded = [string]$status.loadedAssemblyFingerprint
+            $profileExpected = Get-Value $values "--managed-profile"
+            $profileActual = [string](Get-GoalResultField $context "managedProfile")
+            $profileMatch = [string]::IsNullOrWhiteSpace([string]$profileExpected) -or $profileActual -eq [string]$profileExpected
+            $configExpected = Get-Value $values "--configuration-fingerprint"
+            $configActual = [string](Get-GoalResultField $context "configurationFingerprint")
+            $configMatch = [string]::IsNullOrWhiteSpace([string]$configExpected) -or $configActual -eq [string]$configExpected
+            $ready = $status.available -and [int]$status.processId -gt 0 -and
+                -not [string]::IsNullOrWhiteSpace($processStart) -and -not [string]::IsNullOrWhiteSpace($session) -and
+                $lifecycle -ge 0 -and $gameLoaded -and $mapReady -and $currentGame -and $currentMap -and $playing -and
+                $longEventKnown -and -not $longEvent -and $tick -ge 0 -and $profileMatch -and $configMatch -and
+                ([string]$status.runtimeSlotId -eq [string]$state.runtimeSlotId) -and
+                ([string]$status.artifactFingerprint -eq [string]$state.artifactFingerprint) -and
+                ($loaded -eq [string]$state.loadedAssemblyFingerprint)
+            $signature = "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|{11}|{12}|{13}|{14}|{15}|{16}" -f `
+                $status.processId, $processStart, $session, $lifecycle, $gameLoaded, $mapReady, $currentGame, $currentMap,
+                $playing, $longEventKnown, $longEvent, $tick, $profileActual, $configActual, $status.runtimeSlotId,
+                $status.artifactFingerprint, $loaded
+            if ($signature -ne $readySignature) {
+                $readySignature = $signature
+                $lastReadyProgress = [DateTime]::UtcNow
+                Set-GoalProperty $state "readyObservationSignature" $signature
+                Set-GoalProperty $state "progressSequence" ([int]$state.progressSequence + 1)
+                Set-GoalProperty $state "lastProgressUtc" $lastReadyProgress.ToString("o")
+                Write-GoalDriverState $userRoot $state | Out-Null
+            }
+            if ($ready) {
+                Set-GoalProperty $state "pid" ([int]$status.processId)
+                Set-GoalProperty $state "processStartIdentity" $processStart
+                Set-GoalProperty $state "sessionId" $session
+                Set-GoalProperty $state "lifecycleGeneration" $lifecycle
+                Set-GoalProperty $state "loadedAssemblyFingerprint" $loaded
+                Set-GoalProperty $state "contextFresh" $true
+                break
+            }
+            if ([DateTime]::UtcNow - $lastReadyProgress -gt [TimeSpan]::FromMilliseconds([int]$state.noProgressTimeoutMs)) {
+                return Set-WorkflowFailure $state "WAIT_TEST_READY" "workflow_no_progress_timeout" "The managed runtime observation did not advance." $true
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $ready) { return Set-WorkflowFailure $state "WAIT_TEST_READY" "workflow_test_ready_timeout" "The managed runtime did not prove the requested test-ready identity." $true }
+        Add-WorkflowPhase $state "wait_test_ready"
+        Write-GoalDriverState $userRoot $state | Out-Null
+    }
+    $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
+    $lease = Get-WorkflowLease $userRoot $values ([string]$status.session) $agent.value $clientId
+    if (-not [string]::IsNullOrWhiteSpace($savePath) -and -not (@($state.completedPhases) -contains "load_test_state")) {
+        if ([string]::IsNullOrWhiteSpace($lease)) { Set-WorkflowPhase $state "WAITING_FOR_AUTHORIZATION" "workflow_authorization_pending" "authorization" "grant the existing write lease, then retry goal wait" "waiting_authorization"; return Get-GoalResponse $state }
+        Set-WorkflowPhase $state "LOAD_TEST_STATE" "workflow_loading_test_state" "map" "goal wait --goal-id $goalId"
+        $load = Invoke-BridgeCommand "LOAD_GAME" $savePath $workflowValues $true ("load-" + $operationId) $lease $false
+        if ($load.status -notin @("OK", "PARTIAL")) { return Set-WorkflowFailure $state "LOAD_TEST_STATE" ([string]$load.code) ([string]$load.message) $true }
+        Add-WorkflowPhase $state "load_test_state"
+        Write-GoalDriverState $userRoot $state | Out-Null
+    } elseif (@($state.completedPhases) -notcontains "load_test_state") {
+        return Set-WorkflowFailure $state "LOAD_TEST_STATE" "workflow_fixture_unsupported" "No registered fixture loader is available for the supplied fixture ID." $false
+    }
+    $saveInfo = Invoke-BridgeCommand "SAVE_INFO" "" $workflowValues
+    if ($saveInfo.status -notin @("OK", "PARTIAL")) {
+        return Set-WorkflowFailure $state "LOAD_TEST_STATE" ([string]$saveInfo.code) ([string]$saveInfo.message) $true
+    }
+    Set-GoalProperty $state "gameIdentity" ([string](Get-GoalResultField $saveInfo "gameIdentity"))
+    Set-GoalProperty $state "saveIdentity" ([string](Get-GoalResultField $saveInfo "saveIdentity"))
+    Set-GoalProperty $state "mapId" ([string](Get-GoalResultField $saveInfo "mapId"))
+    Write-GoalDriverState $userRoot $state | Out-Null
+    $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
+    $lease = Get-WorkflowLease $userRoot $values ([string]$status.session) $agent.value $clientId
+    if (-not (@($state.completedPhases) -contains "wait_test_ready")) {
+        if (-not (Wait-WorkflowTestReady $values $bridgeRoot $userRoot $state $agent $config $deadline)) {
+            return Get-GoalResponse $state
+        }
+    }
+    if (@($state.completedPhases) -notcontains "setup" -and @($state.skippedPhases) -notcontains "setup") {
+        Set-GoalProperty $state "skippedPhases" (@($state.skippedPhases) + "setup")
+        Set-GoalProperty $state "setupSkipReason" "no_registered_setup_operations"
+        Write-GoalDriverState $userRoot $state | Out-Null
+    }
+    if (@($state.completedPhases) -notcontains "run_tests") {
+        if ([string]::IsNullOrWhiteSpace($lease)) { Set-WorkflowPhase $state "WAITING_FOR_AUTHORIZATION" "workflow_authorization_pending" "authorization" "grant the existing write lease, then retry goal wait" "waiting_authorization"; return Get-GoalResponse $state }
+        Set-WorkflowPhase $state "RUN_TESTS" "workflow_tests_in_progress" "test" "goal wait --goal-id $goalId"
+        $tests = Invoke-BridgeCommand "RUN_FEATURE_TESTS" "" $workflowValues $true ("tests-" + $operationId) $lease $false
+        if ($tests.status -notin @("OK", "PARTIAL")) { return Set-WorkflowFailure $state "RUN_TESTS" ([string]$tests.code) ([string]$tests.message) $true }
+        Set-GoalProperty $state "testResult" $tests
+        Add-WorkflowPhase $state "run_tests"
+        Write-GoalDriverState $userRoot $state | Out-Null
+    }
+    if (@($state.completedPhases) -notcontains "collect_evidence") {
+        Set-WorkflowPhase $state "COLLECT_EVIDENCE" "workflow_evidence_in_progress" "none" "goal wait --goal-id $goalId"
+        $capture = Invoke-BridgeCommand "CAPTURE_STATE" ("name=workflow-" + $goalId) $workflowValues $false $null $null $false
+        if ($capture.status -notin @("OK", "PARTIAL")) { return Set-WorkflowFailure $state "COLLECT_EVIDENCE" ([string]$capture.code) ([string]$capture.message) $true }
+        Set-GoalProperty $state "evidence" @($capture.evidence)
+        Add-WorkflowPhase $state "collect_evidence"
+        Write-GoalDriverState $userRoot $state | Out-Null
+    }
+    Set-WorkflowPhase $state "CLEANUP" "workflow_cleanup_in_progress" "none" "goal wait --goal-id $goalId"
+    if (-not [string]::IsNullOrWhiteSpace([string]$lease)) {
+        $revoke = Invoke-BridgeCommand "REVOKE_WRITE_LEASE" "" $workflowValues $true ("cleanup-" + $operationId) $lease $false
+        if ($revoke.status -notin @("OK", "PARTIAL")) {
+            Set-GoalProperty $state "cleanupStatus" "failed"
+            Set-GoalProperty $state "terminalResultCode" "workflow_cleanup_failed"
+            Set-GoalProperty $state "terminalResultDetail" ([string]$revoke.message)
+            Set-GoalProperty $state "recoverable" $true
+            Set-GoalProperty $state "retrySafe" $true
+            Write-GoalDriverState $userRoot $state | Out-Null
+            return Get-GoalResponse $state
+        }
+    }
+    Clear-LeaseState $userRoot $agent.value $clientId
+    if (-not ((Remove-WorkflowBuildOutput $state) -and (Remove-WorkflowStagedFixture $state))) {
+        Set-GoalProperty $state "cleanupStatus" "failed"
+        Set-GoalProperty $state "terminalResultCode" "workflow_cleanup_failed"
+        Set-GoalProperty $state "terminalResultDetail" "Owned workflow artifacts or staged fixture could not be cleaned up."
+        Set-GoalProperty $state "recoverable" $true
+        Set-GoalProperty $state "retrySafe" $true
+        if (@($state.failedPhases) -notcontains "cleanup") { Set-GoalProperty $state "failedPhases" (@($state.failedPhases) + "cleanup") }
+        Write-GoalDriverState $userRoot $state | Out-Null
+        return Get-GoalResponse $state
+    }
+    Set-GoalProperty $state "cleanupStatus" "complete"
+    Add-WorkflowPhase $state "cleanup"
+    Set-WorkflowPhase $state "FINALIZE" "workflow_verified" "none" "none" "succeeded"
+    Add-WorkflowPhase $state "finalize"
+    $registeredPhases = @("validate_input", "build_artifact", "reserve_capacity", "deploy_artifact", "activate_runtime", "load_test_state", "wait_test_ready", "setup", "run_tests", "collect_evidence", "cleanup", "finalize")
+    $notRun = @($registeredPhases | Where-Object {
+        @($state.completedPhases) -notcontains $_ -and @($state.skippedPhases) -notcontains $_ -and
+            @($state.deniedPhases) -notcontains $_ -and @($state.failedPhases) -notcontains $_
+    })
+    Set-GoalProperty $state "notRunPhases" $notRun
+    Set-GoalProperty $state "terminalResultCode" "workflow_verified"
+    Set-GoalProperty $state "terminalResultDetail" "The registered build-to-verification workflow completed all supported phases."
+    Set-GoalProperty $state "recoverable" $false
+    Set-GoalProperty $state "resourcesReleased" (-not [bool]$state.keepRunning)
+    Write-GoalDriverState $userRoot $state | Out-Null
+    return Get-GoalResponse $state
+}
+
 function Invoke-GoalDriver([string[]] $values, [string] $bridgeRoot, [string] $userRoot,
     $state, $agent, $config) {
     $goalId = [string]$state.goalId
@@ -2171,6 +2773,9 @@ function Invoke-GoalDriver([string[]] $values, [string] $bridgeRoot, [string] $u
     $noProgressMs = 120000
     [int]::TryParse([string]$state.noProgressTimeoutMs, [ref]$noProgressMs) | Out-Null
     if ($noProgressMs -lt 1000 -or $noProgressMs -gt 600000) { $noProgressMs = 120000 }
+    if ([string]$state.requestedWorkflow -eq "build-to-verification-v1") {
+        return Invoke-RegisteredWorkflow $values $bridgeRoot $userRoot $state $agent $config
+    }
     $deadline = Get-GoalDeadline ([string]$state.overallDeadlineUtc) $timeoutMs
     $lastProgress = Get-GoalDeadline ([string]$state.lastProgressUtc) 0
     $goalReadiness = if ($desired -eq "bridge") { "bridge" } else { "map" }
@@ -2330,7 +2935,18 @@ function Invoke-Goal([string[]] $values) {
         }
         finally { $lock.Dispose() }
     }
-    if ($operation -eq "wait") { return Wait-GoalOperation $userRoot $goalId ([int](Get-Value $values "--timeout-ms" "120000")) (Get-Value $values "--correlation-id") $agent.value $clientInstance.value $participantId }
+    if ($operation -eq "wait") {
+        $waitState = Read-GoalOperation $userRoot $goalId
+        if ($waitState -and [string]$waitState.requestedWorkflow -eq "build-to-verification-v1" -and
+            [string]$waitState.operationState -notin @("succeeded", "failed", "denied", "timed_out", "cancelled", "checkpointed")) {
+            $driverLock = Try-OpenGoalLock (Get-GoalDriverLockPath $userRoot $goalId)
+            if ($driverLock) {
+                try { return Invoke-GoalDriver $values $bridgeRoot $userRoot $waitState $agent $config }
+                finally { $driverLock.Dispose() }
+            }
+        }
+        return Wait-GoalOperation $userRoot $goalId ([int](Get-Value $values "--timeout-ms" "120000")) (Get-Value $values "--correlation-id") $agent.value $clientInstance.value $participantId
+    }
     if ($operation -notin @("ensure", "resume")) { throw "goal_operation_invalid: use ensure, status, wait, cancel, checkpoint, or resume" }
     $desiredOption = Get-Value $values "--desired-state"
     $desired = if ([string]::IsNullOrWhiteSpace([string]$desiredOption)) { "test_ready" } else { [string]$desiredOption }
@@ -2343,6 +2959,8 @@ function Invoke-Goal([string[]] $values) {
     if ($goalNoProgressMs -lt 1000 -or $goalNoProgressMs -gt 600000) { throw "goal_no_progress_timeout_invalid: use 1000..600000 ms" }
     $packageOption = Get-Value $values "--package-id"
     $packageId = if ([string]::IsNullOrWhiteSpace([string]$packageOption)) { "Lan.RimWorldDevBridge" } else { [string]$packageOption }
+    $requestedWorkflow = Get-Value $values "--requested-workflow" "runtime-goal-v1"
+    if ($requestedWorkflow -notin @("runtime-goal-v1", "build-to-verification-v1")) { throw "workflow_invalid: unsupported registered workflow" }
     $lock = Try-OpenGoalLock (Get-GoalLockPath $userRoot $goalId)
     if (-not $lock) { return Wait-GoalOperation $userRoot $goalId $goalTimeoutMs (Get-Value $values "--correlation-id") $agent.value $clientInstance.value $participantId }
     try {
@@ -2366,10 +2984,11 @@ function Invoke-Goal([string[]] $values) {
             }
             if ([string]::IsNullOrWhiteSpace([string]$desiredOption)) { $desired = [string]$state.desiredState }
             if ([string]::IsNullOrWhiteSpace([string]$packageOption)) { $packageId = [string]$state.packageId }
+            if ([string]::IsNullOrWhiteSpace([string](Get-Value $values "--requested-workflow"))) { $requestedWorkflow = [string]$state.requestedWorkflow }
         }
         if ($null -eq $state -or $operation -eq "resume") {
             if ($null -eq $state) {
-                $state = New-GoalOperation $goalId $desired $packageId $goalTimeoutMs $goalNoProgressMs $true $agent.value $clientInstance.value $participantId
+                $state = New-GoalOperation $goalId $desired $packageId $goalTimeoutMs $goalNoProgressMs $true $agent.value $clientInstance.value $participantId $requestedWorkflow
             }
             else {
                 Set-GoalProperty $state "operationState" "queued"
@@ -2378,6 +2997,9 @@ function Invoke-Goal([string[]] $values) {
                 Set-GoalProperty $state "desiredState" $desired
                 Set-GoalProperty $state "timeoutMs" $goalTimeoutMs
                 Set-GoalProperty $state "noProgressTimeoutMs" $goalNoProgressMs
+                Set-GoalProperty $state "requestedWorkflow" $requestedWorkflow
+                Set-GoalProperty $state "workflowVersion" $(if ($requestedWorkflow -eq "build-to-verification-v1") { 1 } else { 0 })
+                Set-GoalProperty $state "completedPhases" @()
                 Set-GoalProperty $state "overallDeadlineUtc" ([DateTime]::UtcNow.AddMilliseconds($goalTimeoutMs).ToString("o"))
                 Set-GoalProperty $state "lastProgressUtc" ([DateTime]::UtcNow.ToString("o"))
                 Set-GoalProperty $state "resourcesReleased" $false

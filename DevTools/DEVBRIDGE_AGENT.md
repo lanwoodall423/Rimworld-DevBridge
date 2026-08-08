@@ -113,3 +113,20 @@ managed ownership from its observed PID or caller-supplied labels.
 ## Stage 4 Trusted Builds and Adapters
 
 Builds use the registered project provider with isolated operation output, source/dirty/toolchain/dependency fingerprints, compiler diagnostics, and exact artifact hashes. Prebuilt artifacts must match the requested provenance and output set. Deployment is staged, verified, atomically activated, and rollback-capable. Adapter reload is capability-gated; otherwise a coordinator-owned managed replacement is required. No MCP tool invokes arbitrary shell commands, and attached processes remain fail-closed.
+
+## Stage 5 Registered Verification Workflow
+
+Use `ensure_build_to_verification` or the equivalent canonical goal operation with
+`requested-workflow=build-to-verification-v1`. The registered workflow is the only
+autonomous build-to-verification path: validate input, build or verify a prebuilt
+artifact, reserve capacity, deploy, select managed reuse/reload/replacement, prove
+readiness, load a configured save or registered `.rws` fixture, run registered tests,
+collect evidence, clean up, and finalize one durable report.
+
+The report records every phase as completed, skipped, denied, failed, or not-run.
+`test_ready` requires exact process/start/session/lifecycle/slot, profile/configuration,
+deployment/artifact/loaded fingerprints, fresh context, game/map/playing state, no
+known blocking long event, advancing ticks, and matching save/map identities. A missing
+fixture, stale observation, denied lease, or capacity wait is structured and recoverable
+only where the persisted result says `retrySafe=true`. Never treat a missing check as
+passed or an attached process as a managed runtime.

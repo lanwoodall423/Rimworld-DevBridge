@@ -102,6 +102,8 @@ namespace RimWorldDevBridge
         internal static int ProcessIdForClients => Process.GetCurrentProcess().Id;
         internal static string CoreFingerprint => coreFingerprint ?? (coreFingerprint = ComputeCoreFingerprint());
         internal static string ActiveRuntimeSlotId => activeRuntimeSlotId;
+
+        internal static BridgeDeploymentManager DeploymentManagerForWorkflow => DeploymentManager;
         internal static int SupportedRuntimeSlotCount => RuntimeSlots?.MaximumActiveProcesses ?? 1;
 
         internal static BridgeResult ActivationPlan(BridgeRequest request)
@@ -430,7 +432,9 @@ namespace RimWorldDevBridge
                 }
                 if (allocation?.Slot != null)
                 {
-                    if (!RegisterCurrentManagedProcess(request, allocation.Slot, identity))
+                    bool requiresCurrentProcess = operationKind != BridgeOperationKind.Build &&
+                        operationKind != BridgeOperationKind.Deployment;
+                    if (requiresCurrentProcess && !RegisterCurrentManagedProcess(request, allocation.Slot, identity))
                     {
                         RuntimeSlots.Release(allocation.Slot.RuntimeSlotId, joined.Operation.OperationId,
                             identity.AgentId, identity.ClientInstanceId, false);
@@ -438,8 +442,8 @@ namespace RimWorldDevBridge
                             BridgeResult.Fail(BridgeStatus.FORBIDDEN, "managed_process_identity_required"));
                         return BridgeResult.Fail(BridgeStatus.FORBIDDEN, "managed_process_identity_required");
                     }
-                    BridgeResult deploymentFailure = VerifyDeploymentForRequest(request,
-                        allocation.Slot.RuntimeSlotId);
+                    BridgeResult deploymentFailure = requiresCurrentProcess
+                        ? VerifyDeploymentForRequest(request, allocation.Slot.RuntimeSlotId) : null;
                     if (deploymentFailure != null)
                     {
                         RuntimeSlots.Release(allocation.Slot.RuntimeSlotId, joined.Operation.OperationId,
@@ -492,6 +496,15 @@ namespace RimWorldDevBridge
                 DeploymentManager = previousDeployment;
                 AdapterLifecycle = previousAdapterLifecycle;
             }
+        }
+
+        internal static BridgeResult DeployTrustedArtifactForTests(BridgeRequest request,
+            BridgeDeploymentManager deploymentManager)
+        {
+            BridgeDeploymentManager previous = DeploymentManager;
+            DeploymentManager = deploymentManager;
+            try { return BridgeWorkflowRuntime.DeployTrustedArtifact(request); }
+            finally { DeploymentManager = previous; }
         }
 
         private static void ReleaseFailedAllocation(BridgeRuntimeSlotAllocation allocation,
