@@ -34,7 +34,9 @@ $packageEntries = @(
     @{ Relative = 'RestartCoordinator/RimWorldDevBridge.RestartCoordinator.exe'; Source = $coordinatorSource },
     @{ Relative = 'DevTools/devbridge.ps1'; Source = (Join-Path $PSScriptRoot 'devbridge.ps1') },
     @{ Relative = 'DevTools/Send-RimWorldBridge.ps1'; Source = (Join-Path $PSScriptRoot 'Send-RimWorldBridge.ps1') },
-    @{ Relative = 'DevTools/DEVBRIDGE_AGENT.md'; Source = (Join-Path $PSScriptRoot 'DEVBRIDGE_AGENT.md') }
+    @{ Relative = 'DevTools/DEVBRIDGE_AGENT.md'; Source = (Join-Path $PSScriptRoot 'DEVBRIDGE_AGENT.md') },
+    @{ Relative = 'DevTools/Build-TrustedRimWorldArtifact.ps1'; Source = (Join-Path $PSScriptRoot 'Build-TrustedRimWorldArtifact.ps1') },
+    @{ Relative = 'Build/registered-builds.json'; Source = (Join-Path $modRoot 'Build/registered-builds.json') }
 )
 
 function Read-BridgeVersion([string]$Path) {

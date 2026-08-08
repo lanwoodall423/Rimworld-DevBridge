@@ -17,6 +17,7 @@
     <Compile Include="..\..\Source\RimWorldDevBridge\BridgeSharedOperations.cs" Link="BridgeSharedOperations.cs" />
     <Compile Include="..\..\Source\RimWorldDevBridge\BridgeArtifactDeployment.cs" Link="BridgeArtifactDeployment.cs" />
     <Compile Include="..\..\Source\RimWorldDevBridge\BridgeRuntimeSlots.cs" Link="BridgeRuntimeSlots.cs" />
+    <Compile Include="..\..\Source\RimWorldDevBridge\BridgeStage4Contracts.cs" Link="BridgeStage4Contracts.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

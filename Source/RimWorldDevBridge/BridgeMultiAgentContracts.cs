@@ -257,7 +257,8 @@ namespace RimWorldDevBridge
         SaveLoad,
         AdapterReload,
         Deployment,
-        Verification
+        Verification,
+        Build
     }
 
     public enum BridgeDesiredState

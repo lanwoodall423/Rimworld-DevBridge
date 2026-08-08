@@ -17,6 +17,9 @@ namespace RimWorldDevBridge
                 BridgeCostClass.Trivial, false);
             Register("SYNC", "Compare bridge and adapter-manifest fingerprints.", BridgeCommandMode.PureRead,
                 BridgeCostClass.Trivial, false);
+            Register("ACTIVATION_PLAN", "Select reuse, adapter reload, replacement, or external-process refusal.",
+                BridgeCommandMode.PureRead, BridgeCostClass.Trivial, false,
+                "managedProfile:string&configurationFingerprint:string&deploymentFingerprint:string&loadedFingerprint:string&runtimeSlotId:string");
             Register("STATUS", "Compact bridge, scheduler, and game status.", BridgeCommandMode.PureRead,
                 BridgeCostClass.Trivial, false);
             Register("SESSION", "Current game session identity and write context.", BridgeCommandMode.PureRead,
@@ -46,9 +49,9 @@ namespace RimWorldDevBridge
             Register("HOT_ADAPTER_STATUS", "Compatibility alias for adapter health.",
                 BridgeCommandMode.PureRead, BridgeCostClass.Trivial, false);
             Register("RELOAD_HOT_ADAPTERS", "Reindex manifests and switch to newer compatible generations.",
-                BridgeCommandMode.PureRead, BridgeCostClass.Normal, false);
+                BridgeCommandMode.Reversible, BridgeCostClass.Normal, false);
             Register("RELOAD_ADAPTERS", "Compatibility alias for manifest reindexing.",
-                BridgeCommandMode.PureRead, BridgeCostClass.Normal, false);
+                BridgeCommandMode.Reversible, BridgeCostClass.Normal, false);
             Register("RELOAD_BRIDGE", "Reindex adapter manifests and reload declarative macros.",
                 BridgeCommandMode.PureRead, BridgeCostClass.Normal, false);
             Register("RESTART_DRAIN", "Establish a restart drain barrier and invalidate write authority.",
@@ -57,6 +60,9 @@ namespace RimWorldDevBridge
                 BridgeCommandMode.PureRead, BridgeCostClass.Trivial, false);
             Register("RESTART_HEARTBEAT", "Keep an external restart coordinator request alive.",
                 BridgeCommandMode.PureRead, BridgeCostClass.Trivial, false);
+            Register("ADAPTER_ROLLBACK", "Restore the previous verified deployment for the managed slot.",
+                BridgeCommandMode.Reversible, BridgeCostClass.Normal, false,
+                "runtimeSlotId:string&deploymentId:string");
             Register("MODS", "Loaded mod identities in load order.", BridgeCommandMode.PureRead,
                 BridgeCostClass.Normal, false, "limit,cursor,filter");
             Register("DLC", "Active official expansions.", BridgeCommandMode.PureRead,
@@ -94,6 +100,7 @@ namespace RimWorldDevBridge
             {
                 case "PING": return BridgeResult.Ok("core.ping").Add("pong", true).Add("tick", context.Tick);
                 case "SYNC": return Sync(context.Request.Argument);
+                case "ACTIVATION_PLAN": return BridgeRuntime.ActivationPlan(context.Request);
                 case "STATUS": return Status();
                 case "SESSION": return Session();
                 case "AGENT_CONTEXT": return AgentContext(context.Request);
@@ -113,6 +120,7 @@ namespace RimWorldDevBridge
                 case "HOT_ADAPTER_STATUS": return BridgeAdapterCatalog.Health();
                 case "RELOAD_HOT_ADAPTERS":
                 case "RELOAD_ADAPTERS": return BridgeAdapterCatalog.Reindex();
+                case "ADAPTER_ROLLBACK": return BridgeRuntime.RollbackAdapter(context.Request);
                 case "RELOAD_BRIDGE":
                     BridgeOrchestration.Reload();
                     return BridgeAdapterCatalog.Reindex().Add("macros", "reloaded");

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "projects": [
+    {
+      "projectId": "Lan.RimWorldDevBridge",
+      "projectPath": "Source/RimWorldDevBridge/RimWorldDevBridge.csproj",
+      "buildProvider": "registered-dotnet-project",
+      "targetFramework": "net472",
+      "outputName": "RimWorldDevBridge.dll"
+    }
+  ]
+}

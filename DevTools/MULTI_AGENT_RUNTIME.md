@@ -153,3 +153,10 @@ because they are expensive. Feature-test execution remains serialized mutation w
 and requires its existing idempotency, confirmation, and lease controls. MCP exposes
 the same typed schemas and reports pagination, evidence handles, terminal state,
 cleanup, and next actions without exposing paths or credentials.
+## Stage 4: Trusted Artifact Lifecycle
+
+Trusted build requests are limited to registered projects and operation-isolated output roots. A build or prebuilt artifact is bound to source revision, dirty-source fingerprint, configuration, framework, toolchain, dependencies, slot, operation, client, and exact output hashes. Caller-provided provenance does not grant process ownership.
+
+Deployment validates the complete source/output set before atomic activation, records the previous verified manifest for rollback, and holds a scoped renewable lock. Incompatible deployments queue or return structured capacity/conflict results. Adapter lifecycle actions validate, publish, select reuse/reload/replacement, reload only when capability discovery proves it is sufficient, and roll back only a verified previous manifest.
+
+The supported topology remains one coordinator, one managed slot, and one mutating workflow. Manual or externally owned processes are never claimed, restarted, reloaded, or terminated. The trusted build provider is fixed configuration; MCP cannot execute arbitrary shell commands.

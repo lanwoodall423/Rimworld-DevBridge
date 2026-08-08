@@ -2710,21 +2710,74 @@ try {
             $result = Invoke-Review $args $agent $userRoot
         }
         "goal" { $result = Invoke-Goal $args }
+        "build" {
+            $operationId = Get-Value $args "--operation-id"
+            $userRoot = Resolve-UserRoot (Get-Value $args "--user-root") $config
+            if ([string]::IsNullOrWhiteSpace($operationId)) { throw "operation_id_required: build" }
+            if ($null -eq $userRoot) { throw "user_root_required: build output is durable and user-scoped" }
+            $agent = Get-AgentId $userRoot (Get-Value $args "--agent-id")
+            $client = Get-ClientInstanceId (Get-Value $args "--client-instance-id")
+            $buildScript = Join-Path $PSScriptRoot "Build-TrustedRimWorldArtifact.ps1"
+            if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) { throw "build_provider_missing" }
+            $buildOutputRoot = Join-Path $userRoot ("Coordination\trusted-builds\" + $operationId)
+            $buildArgs = @('-ProjectId', 'Lan.RimWorldDevBridge', '-OperationId', $operationId,
+                '-AgentId', $agent, '-ClientInstanceId', $client, '-OutputDirectory', $buildOutputRoot,
+                '-SourceRoot', (Join-Path $PSScriptRoot ".."), '-Configuration',
+                (Get-Value $args "--configuration" "Release"), '-DeploymentSlot',
+                (Get-Value $args "--runtime-slot-id" "slot-default"), '-TargetFramework',
+                (Get-Value $args "--target-framework" "net472"))
+            $prebuilt = Get-Value $args "--prebuilt-artifact-path"
+            if (-not [string]::IsNullOrWhiteSpace($prebuilt)) { $buildArgs += @('-PrebuiltArtifactPath', $prebuilt) }
+            $buildOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $buildScript @buildArgs 2>&1 |
+                ForEach-Object { [string]$_ })
+            if ($buildOutput.Count -eq 0) { throw "build_provider_no_result" }
+            $result = ($buildOutput[$buildOutput.Count - 1] | ConvertFrom-Json)
+            if ($result.ok -ne $true) { $script:ExitCode = 2 }
+        }
         "adapter" {
-            if ($args.Count -lt 1) { throw "adapter_operation_required: use publish or reload" }
-            if ($args[0] -eq "reload") { $result = Invoke-BridgeCommand "RELOAD_ADAPTERS" "" $args $true $null $null $false; break }
-            if ($args[0] -eq "publish") {
+            if ($args.Count -lt 1) { throw "adapter_operation_required: use validate, publish, activate, reload, or rollback" }
+            if ($args[0] -eq "validate") {
                 $repoRoot = Get-Value $args "--repo-root"
                 if ([string]::IsNullOrWhiteSpace($repoRoot)) { throw "repo_root_required: use --repo-root" }
                 & (Join-Path $PSScriptRoot "Test-DevBridgeAgentDescriptor.ps1") -RepositoryRoot $repoRoot | Out-Null
                 $descriptor = Get-Content -LiteralPath (Join-Path $repoRoot "DevTools\DevBridge\agent.json") -Raw | ConvertFrom-Json
-                $buildPath = Join-Path $repoRoot $descriptor.buildEntrypoint
-                if (-not (Test-Path -LiteralPath $buildPath -PathType Leaf)) { throw "build_entrypoint_missing: $buildPath" }
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $buildPath *>&1 | Out-Null
-                $result = [ordered]@{ published = $true; packageId = $descriptor.packageId; adapterDirectory = $descriptor.adapterDirectory }
+                $result = [ordered]@{ valid = $true; code = "adapter_validated"; packageId = $descriptor.packageId; adapterDirectory = $descriptor.adapterDirectory }
                 break
             }
-            throw "adapter_operation_invalid: use publish or reload"
+            if ($args[0] -eq "reload") { $result = Invoke-BridgeCommand "RELOAD_ADAPTERS" "" $args $true $null $null $false; break }
+            if ($args[0] -eq "activate") {
+                $result = Invoke-BridgeCommand "ACTIVATION_PLAN" "" $args $false $null $null $false
+                break
+            }
+            if ($args[0] -eq "rollback") {
+                $result = Invoke-BridgeCommand "ADAPTER_ROLLBACK" "" $args $true (Get-Value $args "--idempotency-key") (Get-Value $args "--lease-token") $false
+                break
+            }
+            if ($args[0] -eq "publish") {
+                $repoRoot = Get-Value $args "--repo-root"
+                if ([string]::IsNullOrWhiteSpace($repoRoot)) { throw "repo_root_required: use --repo-root" }
+                $publishOperationId = Get-Value $args "--operation-id"
+                $publishSlotId = Get-Value $args "--runtime-slot-id"
+                if ([string]::IsNullOrWhiteSpace($publishOperationId) -or
+                    [string]::IsNullOrWhiteSpace($publishSlotId)) { throw "adapter_publication_identity_required: operation and runtime slot are required" }
+                & (Join-Path $PSScriptRoot "Test-DevBridgeAgentDescriptor.ps1") -RepositoryRoot $repoRoot | Out-Null
+                 $descriptor = Get-Content -LiteralPath (Join-Path $repoRoot "DevTools\DevBridge\agent.json") -Raw | ConvertFrom-Json
+                 $buildPath = Join-Path $repoRoot $descriptor.buildEntrypoint
+                 if (-not (Test-Path -LiteralPath $buildPath -PathType Leaf)) { throw "build_entrypoint_missing: $buildPath" }
+                 $trustedRepo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".." )).TrimEnd('\')
+                 $candidateRepo = [IO.Path]::GetFullPath($repoRoot).TrimEnd('\')
+                 $trustedEntrypoint = [IO.Path]::GetFullPath((Join-Path $trustedRepo "Package-RimWorldDevBridge.ps1"))
+                 if (-not [string]::Equals($candidateRepo, $trustedRepo, [StringComparison]::OrdinalIgnoreCase) -or
+                     -not [string]::Equals([IO.Path]::GetFullPath($buildPath), $trustedEntrypoint,
+                         [StringComparison]::OrdinalIgnoreCase)) {
+                     throw "adapter_build_provider_unregistered: only the registered package provider may publish an adapter"
+                 }
+                 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $buildPath *>&1 | Out-Null
+                $result = [ordered]@{ published = $true; code = "adapter_published"; operationId = $publishOperationId;
+                    runtimeSlotId = $publishSlotId; packageId = $descriptor.packageId; adapterDirectory = $descriptor.adapterDirectory }
+                break
+            }
+            throw "adapter_operation_invalid: use validate, publish, activate, reload, or rollback"
         }
         "restart" {
             if ($args.Count -lt 1) { throw "restart_operation_required: use authorize-sandbox, revoke-sandbox, request, status, wait, register, launch, or ensure" }

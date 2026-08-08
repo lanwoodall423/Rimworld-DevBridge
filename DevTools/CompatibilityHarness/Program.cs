@@ -31,6 +31,8 @@ internal static class Program
         Run("serialized operation state machine", SerializedOperationStateMachine);
         Run("capability description matches topology", CapabilityDescriptionMatchesTopology);
         Run("artifact deployment fingerprint and lock isolation", ArtifactDeploymentFingerprintAndLockIsolation);
+        Run("trusted build provenance and activation selection", TrustedBuildProvenanceAndActivationSelection);
+        Run("adapter lifecycle fingerprint gates", AdapterLifecycleFingerprintGates);
         Run("runtime slot compatibility and fair capacity", RuntimeSlotCompatibilityAndFairCapacity);
         Run("coordination wire contract and slot boundary", CoordinationWireContractAndSlotBoundary);
         Run("durable evidence handle safety", DurableEvidenceHandleSafety);
@@ -334,6 +336,115 @@ internal static class Program
             "per-client active quota was bypassed during promotion or blocked the fair queue");
     }
 
+    private static void TrustedBuildProvenanceAndActivationSelection()
+    {
+        string outputRoot = Path.Combine(HarnessUserRoot, "trusted-build-output");
+        Directory.CreateDirectory(outputRoot);
+        string output = Path.Combine(outputRoot, "artifact.txt");
+        File.WriteAllText(output, "trusted-output");
+        string registeredProject = Path.Combine(HarnessUserRoot, "registered.csproj");
+        File.WriteAllText(registeredProject, "trusted-registration");
+        BridgeTrustedBuildProvider provider = new BridgeTrustedBuildProvider();
+        provider.Register(new BridgeTrustedBuildRegistration
+        {
+            ProjectId = "Lan.RimWorldDevBridge",
+            ProjectPath = registeredProject,
+            BuildProvider = "dotnet-registered-project",
+            TargetFramework = "net472",
+            OutputName = "RimWorldDevBridge.dll"
+        });
+        BridgeTrustedBuildRequest request = new BridgeTrustedBuildRequest
+        {
+            OperationId = "trusted-operation", AgentId = "trusted-agent", ClientInstanceId = "trusted-client",
+            ProjectId = "Lan.RimWorldDevBridge", SourceRevision = "source-revision-a",
+            DirtySourceFingerprint = "clean", BuildConfiguration = "Release", TargetFramework = "net472",
+            DependencyFingerprint = "dependencies-a", ModFingerprint = "mods-a",
+            ModLoadOrderFingerprint = "order-a", DeploymentSlot = "slot-trusted", OutputRoot = outputRoot,
+            ToolchainFingerprint = "toolchain-a"
+        };
+        BridgeArtifactIdentity artifact = provider.CreateArtifact(request, new[] { output });
+        BridgeTrustedBuildManifest buildManifest = provider.CreateManifest(request, artifact,
+            new[] { new BridgeBuildDiagnostic { Severity = "info", Code = "build_ok", Message = "bounded" } });
+        Check(buildManifest.ArtifactFingerprint == artifact.ArtifactFingerprint && buildManifest.OutputFiles.Count == 1,
+            "trusted build manifest was not content-bound");
+        Check(provider.ValidatePrebuilt(request, artifact,
+            new Dictionary<string, string> { { "artifact.txt", output } }), "matching prebuilt artifact was rejected");
+        BridgeTrustedBuildRequest changed = new BridgeTrustedBuildRequest
+        {
+            OperationId = request.OperationId, AgentId = request.AgentId, ClientInstanceId = request.ClientInstanceId,
+            ProjectId = request.ProjectId, SourceRevision = "source-revision-b", DirtySourceFingerprint = "dirty",
+            BuildConfiguration = request.BuildConfiguration, TargetFramework = request.TargetFramework,
+            DependencyFingerprint = request.DependencyFingerprint, ModFingerprint = request.ModFingerprint,
+            ModLoadOrderFingerprint = request.ModLoadOrderFingerprint, DeploymentSlot = request.DeploymentSlot,
+            OutputRoot = request.OutputRoot, ToolchainFingerprint = request.ToolchainFingerprint
+        };
+        Check(!provider.ValidatePrebuilt(changed, artifact,
+            new Dictionary<string, string> { { "artifact.txt", output } }),
+            "stale prebuilt artifact satisfied changed source identity");
+
+        BridgeActivationSelection reusable = BridgeActivationSelector.Select(new BridgeActivationSelectionRequest
+        {
+            CurrentProcessPresent = true, CurrentProcessManaged = true,
+            RuntimeSlotId = "slot-trusted", RequiredRuntimeSlotId = "slot-trusted",
+            CurrentProfileFingerprint = "profile", RequiredProfileFingerprint = "profile",
+            CurrentConfigurationFingerprint = "config", RequiredConfigurationFingerprint = "config",
+            CurrentDeploymentFingerprint = "deployment", RequiredDeploymentFingerprint = "deployment",
+            CurrentLoadedFingerprint = "loaded", RequiredLoadedFingerprint = "loaded"
+        });
+        Check(reusable.Path == BridgeActivationPath.ReuseManagedSession, "exact managed activation did not reuse session");
+        BridgeActivationSelection external = BridgeActivationSelector.Select(new BridgeActivationSelectionRequest
+        {
+            CurrentProcessPresent = true, ExternalProcess = true, RequiredRuntimeSlotId = "slot-trusted",
+            RuntimeSlotId = "slot-trusted"
+        });
+        Check(external.Path == BridgeActivationPath.RefuseExternal &&
+            external.Code == "attached_live_process_requires_operator", "external activation was not refused");
+        BridgeActivationSelection replacement = BridgeActivationSelector.Select(new BridgeActivationSelectionRequest
+        {
+            CurrentProcessPresent = true, CurrentProcessManaged = true,
+            RuntimeSlotId = "slot-trusted", RequiredRuntimeSlotId = "slot-trusted",
+            CurrentDeploymentFingerprint = "old", RequiredDeploymentFingerprint = "new",
+            CurrentLoadedFingerprint = "old-loaded", RequiredLoadedFingerprint = "new-loaded"
+        });
+        Check(replacement.Path == BridgeActivationPath.ReplaceManagedProcess && replacement.RequiresProcessReplacement,
+            "changed deployment did not select managed replacement");
+        BridgeProcessIdentity previous = new BridgeProcessIdentity { Pid = 10, ProcessStartIdentity = "start-a" };
+        BridgeProcessIdentity same = new BridgeProcessIdentity { Pid = 10, ProcessStartIdentity = "start-a",
+            RuntimeSlotId = "slot-trusted", SessionId = "session", LoadedAssemblyFingerprint = "new-loaded" };
+        Check(BridgeActivationSelector.ValidateReplacement(previous, same, "slot-trusted", "new-loaded", 0) ==
+            "replacement_process_identity_not_changed", "same process replacement was accepted");
+    }
+
+    private static void AdapterLifecycleFingerprintGates()
+    {
+        string root = Path.Combine(HarnessUserRoot, "adapter-lifecycle");
+        string source = Path.Combine(HarnessUserRoot, "adapter-lifecycle.dll");
+        File.WriteAllText(source, "adapter-lifecycle");
+        BridgeArtifactIdentity artifact = BridgeArtifactIdentity.FromFiles(new[] { source }, "rev-adapter",
+            "clean", "Release", "net472", "deps-adapter", "mods-adapter", "order-adapter", "slot-adapter",
+            "adapter-operation", "adapter-agent", "adapter-provenance");
+        BridgeDeploymentManager deployment = new BridgeDeploymentManager(root,
+            new BridgeManualClock(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
+        BridgeAdapterLifecycleManager lifecycle = new BridgeAdapterLifecycleManager(deployment);
+        BridgeAdapterLifecycleResult valid = lifecycle.Validate(artifact, "slot-adapter", artifact.ArtifactFingerprint);
+        Check(valid.Succeeded && valid.Code == "adapter_validated", "adapter validation did not bind the artifact");
+        Check(lifecycle.Reload(false, "slot-adapter", artifact.LoadedAssemblyFingerprint,
+            artifact.LoadedAssemblyFingerprint).Code == "adapter_reload_unsupported",
+            "unsupported adapter reload was accepted");
+        Check(lifecycle.Reload(true, "slot-adapter", artifact.LoadedAssemblyFingerprint,
+            "wrong-loaded").Code == "adapter_loaded_fingerprint_mismatch",
+            "wrong loaded adapter fingerprint was accepted");
+        Check(lifecycle.Reload(true, "slot-adapter", artifact.LoadedAssemblyFingerprint,
+            artifact.LoadedAssemblyFingerprint).Succeeded, "matching adapter reload was rejected");
+        BridgeAdapterLifecycleResult external = lifecycle.Activate(new BridgeActivationSelectionRequest
+        {
+            ExternalProcess = true, CurrentProcessPresent = true, RequiredRuntimeSlotId = "slot-adapter",
+            RuntimeSlotId = "slot-adapter"
+        });
+        Check(!external.Succeeded && external.Code == "attached_live_process_requires_operator",
+            "adapter activation did not refuse an external process");
+    }
+
     private static void ArtifactDeploymentFingerprintAndLockIsolation()
     {
         string root = Path.Combine(HarnessUserRoot, "deployments");
@@ -368,6 +479,9 @@ internal static class Program
             manifest.DeploymentId, manifest.ArtifactFingerprint, manifest.DeploymentSlot, manifest.SourceRevision,
             manifest.ProducingOperationId, manifest.ProducingAgentId, manifest.Provenance,
             manifest.LoadedAssemblyFingerprint,
+            manifest.BuildProvider, manifest.ToolchainFingerprint, manifest.BuildFingerprint,
+            manifest.PreviousDeploymentId, manifest.PreviousManifestFingerprint,
+            manifest.RollbackAvailable ? "1" : "0",
             string.Join(";", manifest.OutputArtifactHashes.OrderBy(item => item.Key,
                 StringComparer.OrdinalIgnoreCase).Select(item => item.Key + "=" + item.Value)),
             string.Join(";", manifest.Assemblies.OrderBy(item => item.RelativePath,
@@ -379,6 +493,20 @@ internal static class Program
         Check(manager.VerifyDeployment(manifest), "atomic deployment did not verify");
         Check(manager.VerifyLoaded(manifest, manifest.LoadedAssemblyFingerprint), "loaded fingerprint did not bind exactly");
         Check(!manager.VerifyLoaded(manifest, "wrong-loaded-fingerprint"), "wrong loaded fingerprint accepted");
+        Check(manifest.RollbackAvailable == false, "first deployment incorrectly advertised rollback");
+        File.WriteAllText(source, "artifact-v2");
+        BridgeArtifactIdentity replacement = BridgeArtifactIdentity.FromFiles(new[] { source }, "rev-b", "clean",
+            "Release", "net472", "deps-b", "mods-b", "order-b", "slot-a", "operation-b", "agent-a", "harness");
+        BridgeDeploymentManifest replacementManifest = manager.Deploy(replacement,
+            new Dictionary<string, string> { { "artifact.txt", source } }, "deployment-b", "operation-b",
+            "agent-a", "client-a", TimeSpan.FromMinutes(1));
+        Check(replacementManifest.RollbackAvailable && string.Equals(replacementManifest.PreviousDeploymentId,
+            "deployment-a", StringComparison.Ordinal), "deployment rollback metadata was not persisted");
+        BridgeDeploymentManifest rolledBack = manager.Rollback("slot-a", "operation-b", "agent-a", "client-a",
+            TimeSpan.FromMinutes(1));
+        Check(string.Equals(rolledBack.DeploymentId, "deployment-a", StringComparison.Ordinal) &&
+            string.Equals(manager.ReadCurrent("slot-a").DeploymentId, "deployment-a", StringComparison.Ordinal),
+            "atomic deployment rollback did not restore the verified previous manifest");
         string deployed = Path.Combine(root, "slot-a", "deployments", "deployment-a", "artifact.txt");
         string extra = Path.Combine(root, "slot-a", "deployments", "deployment-a", "unexpected.txt");
         File.WriteAllText(extra, "unlisted");

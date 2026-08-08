@@ -27,6 +27,7 @@ namespace RimWorldDevBridge
         private static BridgeSharedOperationCoordinator SharedOperations;
         private static BridgeRuntimeSlotManager RuntimeSlots;
         private static BridgeDeploymentManager DeploymentManager;
+        private static BridgeAdapterLifecycleManager AdapterLifecycle;
         private static readonly BridgeScheduledRequestExecutor RequestExecutor =
             new BridgeScheduledRequestExecutor(Authorization, () => SessionId,
                 () => Settings.RemoteMutationEnabled, IsCurrentRequestTransport,
@@ -102,6 +103,89 @@ namespace RimWorldDevBridge
         internal static string CoreFingerprint => coreFingerprint ?? (coreFingerprint = ComputeCoreFingerprint());
         internal static string ActiveRuntimeSlotId => activeRuntimeSlotId;
         internal static int SupportedRuntimeSlotCount => RuntimeSlots?.MaximumActiveProcesses ?? 1;
+
+        internal static BridgeResult ActivationPlan(BridgeRequest request)
+        {
+            if (request == null) return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT,
+                "activation_input_invalid", "request is required");
+            BridgeRuntimeSlotDefinition slot = (RuntimeSlots?.Snapshot() ?? Enumerable.Empty<BridgeRuntimeSlotDefinition>())
+                .FirstOrDefault(item => string.Equals(item.RuntimeSlotId, activeRuntimeSlotId,
+                    StringComparison.Ordinal));
+            BridgeProcessIdentity process = slot?.Process;
+            bool present = slot != null && slot.ActiveProcess;
+            bool managed = present && slot.ManagedOwnership && process != null &&
+                process.Pid == ProcessIdForClients;
+            BridgeActivationSelection selection = BridgeActivationSelector.Select(
+                new BridgeActivationSelectionRequest
+                {
+                    CurrentProcessPresent = present,
+                    CurrentProcessManaged = managed,
+                    ExternalProcess = present && !managed,
+                    AdapterOnlyChange = !string.IsNullOrWhiteSpace(request.ExpectedAdapterFingerprint) &&
+                        string.IsNullOrWhiteSpace(request.ArtifactFingerprint),
+                    AdapterReloadSupported = BridgeCapabilities.Create(BridgeCommands.All)
+                        .AdapterReloadSupported,
+                    CurrentProfileFingerprint = process?.ProfileFingerprint,
+                    RequiredProfileFingerprint = string.IsNullOrWhiteSpace(request.ManagedProfile)
+                        ? null : BridgeHashing.Sha256(request.ManagedProfile),
+                    CurrentConfigurationFingerprint = slot?.ConfigFingerprint,
+                    RequiredConfigurationFingerprint = request.ConfigurationFingerprint,
+                    CurrentDeploymentFingerprint = ArtifactFingerprint,
+                    RequiredDeploymentFingerprint = request.ArtifactFingerprint,
+                    CurrentLoadedFingerprint = LoadedAssemblyFingerprint,
+                    RequiredLoadedFingerprint = request.ExpectedLoadedAssemblyFingerprint,
+                    RuntimeSlotId = slot?.RuntimeSlotId,
+                    RequiredRuntimeSlotId = request.RuntimeSlotId
+                });
+            BridgeResult result = selection.Path == BridgeActivationPath.RefuseExternal
+                ? BridgeResult.Fail(BridgeStatus.FORBIDDEN, selection.Code, selection.NextAction)
+                : BridgeResult.Ok("core.activation_plan");
+            result.RuntimeSlotId = selection.RuntimeSlotId;
+            result.NextAction = selection.NextAction;
+            result.Add("activationPath", selection.Path.ToString())
+                .Add("activationCode", selection.Code)
+                .Add("runtimeSlotId", selection.RuntimeSlotId ?? string.Empty)
+                .Add("requiresProcessReplacement", selection.RequiresProcessReplacement);
+            return result;
+        }
+
+        internal static BridgeResult RollbackAdapter(BridgeRequest request)
+        {
+            if (request == null || DeploymentManager == null || RuntimeSlots == null ||
+                string.IsNullOrWhiteSpace(request.RuntimeSlotId) || string.IsNullOrWhiteSpace(request.OperationId))
+                return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "adapter_rollback_input_invalid",
+                    "a managed runtime slot and operation are required");
+            try
+            {
+                BridgeAdapterLifecycleResult lifecycle = AdapterLifecycle == null
+                    ? new BridgeAdapterLifecycleManager(DeploymentManager).Rollback(request.RuntimeSlotId,
+                        request.OperationId, request.AgentId, request.ClientInstanceId, TimeSpan.FromMinutes(2))
+                    : AdapterLifecycle.Rollback(request.RuntimeSlotId, request.OperationId, request.AgentId,
+                        request.ClientInstanceId, TimeSpan.FromMinutes(2));
+                if (!lifecycle.Succeeded)
+                    return BridgeResult.Fail(BridgeStatus.ERROR, lifecycle.Code, lifecycle.NextAction);
+                BridgeResult result = BridgeResult.Ok("core.adapter_rollback");
+                result.RuntimeSlotId = lifecycle.RuntimeSlotId;
+                result.DeploymentId = lifecycle.DeploymentId;
+                result.ArtifactFingerprint = lifecycle.AdapterFingerprint;
+                result.LoadedAssemblyFingerprint = lifecycle.LoadedAssemblyFingerprint;
+                result.NextAction = "verify the loaded adapter fingerprint before continuing";
+                result.Add("rollback", true).Add("deploymentId", lifecycle.DeploymentId)
+                    .Add("artifactFingerprint", lifecycle.AdapterFingerprint)
+                    .Add("loadedAssemblyFingerprint", lifecycle.LoadedAssemblyFingerprint);
+                return result;
+            }
+            catch (InvalidOperationException error)
+            {
+                return BridgeResult.Fail(BridgeStatus.BUSY, error.Message,
+                    "wait for the managed deployment lane or resolve the rollback state");
+            }
+            catch (InvalidDataException error)
+            {
+                return BridgeResult.Fail(BridgeStatus.ERROR, error.Message,
+                    "the previous deployment failed verification");
+            }
+        }
         internal static string LoadedAssemblyFingerprint => loadedAssemblyFingerprint ??
             (loadedAssemblyFingerprint = ComputeLoadedAssemblyFingerprint());
         internal static string ArtifactFingerprint
@@ -395,15 +479,18 @@ namespace RimWorldDevBridge
             BridgeSharedOperationCoordinator previousOperations = SharedOperations;
             BridgeRuntimeSlotManager previousSlots = RuntimeSlots;
             BridgeDeploymentManager previousDeployment = DeploymentManager;
+            BridgeAdapterLifecycleManager previousAdapterLifecycle = AdapterLifecycle;
             SharedOperations = sharedOperations;
             RuntimeSlots = runtimeSlots;
             DeploymentManager = null;
+            AdapterLifecycle = null;
             try { return CoordinateRequest(request); }
             finally
             {
                 SharedOperations = previousOperations;
                 RuntimeSlots = previousSlots;
                 DeploymentManager = previousDeployment;
+                AdapterLifecycle = previousAdapterLifecycle;
             }
         }
 
@@ -736,6 +823,7 @@ namespace RimWorldDevBridge
                 statePath: Path.Combine(coordinationRoot, "operations.json"));
             RuntimeSlots = new BridgeRuntimeSlotManager(1, root: Path.Combine(coordinationRoot, "slots"));
             DeploymentManager = new BridgeDeploymentManager(Path.Combine(coordinationRoot, "deployments"));
+            AdapterLifecycle = new BridgeAdapterLifecycleManager(DeploymentManager);
             IdentityAuthority.Load(Path.Combine(coordinationRoot, "identities.json"));
             SharedOperations.RecoverAfterCoordinatorRestart();
             RestoreActiveRuntimeSlot();

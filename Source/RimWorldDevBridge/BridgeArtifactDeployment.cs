@@ -39,6 +39,9 @@ namespace RimWorldDevBridge
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         [DataMember(Order = 17)] public List<BridgeAssemblyMetadata> Assemblies =
             new List<BridgeAssemblyMetadata>();
+        [DataMember(Order = 18)] public string BuildProvider;
+        [DataMember(Order = 19)] public string ToolchainFingerprint;
+        [DataMember(Order = 20)] public string BuildFingerprint;
 
         public static BridgeArtifactIdentity FromFiles(IEnumerable<string> files, string sourceRevision,
             string dirtySourceFingerprint, string buildConfiguration, string targetFramework,
@@ -111,6 +114,9 @@ namespace RimWorldDevBridge
                 ProducingAgentId = ProducingAgentId,
                 LoadedAssemblyFingerprint = loaded,
                 Provenance = Provenance,
+                BuildProvider = BuildProvider,
+                ToolchainFingerprint = ToolchainFingerprint,
+                BuildFingerprint = BuildFingerprint,
                 OutputArtifactHashes = actualHashes,
                 Assemblies = actualAssemblies
             };
@@ -148,7 +154,10 @@ namespace RimWorldDevBridge
                 ProducingOperationId ?? string.Empty,
                 ProducingAgentId ?? string.Empty,
                 LoadedAssemblyFingerprint ?? string.Empty,
-                Provenance ?? string.Empty
+                Provenance ?? string.Empty,
+                BuildProvider ?? string.Empty,
+                ToolchainFingerprint ?? string.Empty,
+                BuildFingerprint ?? string.Empty
             };
             parts.AddRange(OutputArtifactHashes.OrderBy(item => item.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(item => item.Key + "=" + item.Value));
@@ -220,6 +229,12 @@ namespace RimWorldDevBridge
             new List<BridgeAssemblyMetadata>();
         [DataMember(Order = 11)] public string LoadedAssemblyFingerprint;
         [DataMember(Order = 12)] public string Provenance;
+        [DataMember(Order = 13)] public string BuildProvider;
+        [DataMember(Order = 14)] public string ToolchainFingerprint;
+        [DataMember(Order = 15)] public string BuildFingerprint;
+        [DataMember(Order = 16)] public string PreviousDeploymentId;
+        [DataMember(Order = 17)] public string PreviousManifestFingerprint;
+        [DataMember(Order = 18)] public bool RollbackAvailable;
 
         public static BridgeDeploymentManifest FromArtifact(string deploymentId,
             BridgeArtifactIdentity artifact, string producingOperationId, string producingAgentId,
@@ -237,6 +252,9 @@ namespace RimWorldDevBridge
                 DeployedAtUtc = deployedAtUtc,
                 LoadedAssemblyFingerprint = artifact.LoadedAssemblyFingerprint,
                 Provenance = artifact.Provenance,
+                BuildProvider = artifact.BuildProvider,
+                ToolchainFingerprint = artifact.ToolchainFingerprint,
+                BuildFingerprint = artifact.BuildFingerprint,
                 OutputArtifactHashes = new Dictionary<string, string>(artifact.OutputArtifactHashes,
                     StringComparer.OrdinalIgnoreCase),
                 Assemblies = artifact.Assemblies.ToList()
@@ -251,6 +269,12 @@ namespace RimWorldDevBridge
                 manifest.ProducingAgentId ?? string.Empty,
                 manifest.Provenance ?? string.Empty,
                 manifest.LoadedAssemblyFingerprint ?? string.Empty,
+                manifest.BuildProvider ?? string.Empty,
+                manifest.ToolchainFingerprint ?? string.Empty,
+                manifest.BuildFingerprint ?? string.Empty,
+                manifest.PreviousDeploymentId ?? string.Empty,
+                manifest.PreviousManifestFingerprint ?? string.Empty,
+                manifest.RollbackAvailable ? "1" : "0",
                 string.Join(";", manifest.OutputArtifactHashes.OrderBy(item => item.Key,
                     StringComparer.OrdinalIgnoreCase).Select(item => item.Key + "=" + item.Value)),
                 string.Join(";", manifest.Assemblies.OrderBy(item => item.RelativePath,
@@ -260,6 +284,20 @@ namespace RimWorldDevBridge
             artifact.DeploymentManifestFingerprint = manifest.ManifestFingerprint;
             return manifest;
         }
+    }
+
+    [DataContract]
+    public sealed class BridgeDeploymentRollbackRecord
+    {
+        [DataMember(Order = 1)] public string DeploymentSlot;
+        [DataMember(Order = 2)] public string CurrentDeploymentId;
+        [DataMember(Order = 3)] public string CurrentManifestFingerprint;
+        [DataMember(Order = 4)] public string PreviousDeploymentId;
+        [DataMember(Order = 5)] public string PreviousManifestFingerprint;
+        [DataMember(Order = 6)] public string OperationId;
+        [DataMember(Order = 7)] public string AgentId;
+        [DataMember(Order = 8)] public string ClientInstanceId;
+        [DataMember(Order = 9)] public DateTime UpdatedAtUtc;
     }
 
     [DataContract]
@@ -452,9 +490,28 @@ namespace RimWorldDevBridge
                 if (Directory.Exists(final)) throw new IOException("deployment_id_already_exists");
                 BridgeDeploymentManifest manifest = BridgeDeploymentManifest.FromArtifact(deploymentId, artifact,
                     operationId, agentId, clock.UtcNow);
+                BridgeDeploymentManifest previous = ReadCurrent(artifact.DeploymentSlot);
+                if (previous != null && !VerifyDeployment(previous))
+                    throw new InvalidDataException("deployment_previous_manifest_invalid");
+                manifest.PreviousDeploymentId = previous == null ? string.Empty : previous.DeploymentId;
+                manifest.PreviousManifestFingerprint = previous == null ? string.Empty : previous.ManifestFingerprint;
+                manifest.RollbackAvailable = previous != null;
+                manifest.ManifestFingerprint = ComputeManifestFingerprint(manifest);
                 BridgeDurableJson.WriteAtomic(Path.Combine(staging, "deployment.manifest.json"), manifest);
                 Directory.Move(staging, final);
                 BridgeDurableJson.WriteAtomic(Path.Combine(slotRoot, "current.json"), manifest);
+                BridgeDurableJson.WriteAtomic(Path.Combine(slotRoot, "rollback.json"), new BridgeDeploymentRollbackRecord
+                {
+                    DeploymentSlot = artifact.DeploymentSlot,
+                    CurrentDeploymentId = manifest.DeploymentId,
+                    CurrentManifestFingerprint = manifest.ManifestFingerprint,
+                    PreviousDeploymentId = manifest.PreviousDeploymentId,
+                    PreviousManifestFingerprint = manifest.PreviousManifestFingerprint,
+                    OperationId = operationId,
+                    AgentId = agentId,
+                    ClientInstanceId = clientInstanceId,
+                    UpdatedAtUtc = clock.UtcNow
+                });
                 return manifest;
             }
             finally
@@ -510,6 +567,56 @@ namespace RimWorldDevBridge
             return manifest != null && VerifyDeployment(manifest) ? manifest : null;
         }
 
+        public BridgeDeploymentManifest Rollback(string deploymentSlot, string operationId,
+            string agentId, string clientInstanceId, TimeSpan lockDuration)
+        {
+            string slot = SafePath(deploymentSlot);
+            BridgeDeploymentManifest current = ReadCurrent(slot);
+            BridgeDeploymentRollbackRecord rollback = BridgeDurableJson.Read<BridgeDeploymentRollbackRecord>(
+                Path.Combine(root, slot, "rollback.json"));
+            if (current == null || rollback == null || !rollback.PreviousDeploymentId.Any())
+                throw new InvalidOperationException("deployment_rollback_unavailable");
+            if (!string.Equals(rollback.CurrentDeploymentId, current.DeploymentId, StringComparison.Ordinal) ||
+                !string.Equals(rollback.CurrentManifestFingerprint, current.ManifestFingerprint,
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("deployment_rollback_stale");
+            if (!string.Equals(rollback.OperationId, operationId, StringComparison.Ordinal) ||
+                !string.Equals(rollback.AgentId, agentId, StringComparison.Ordinal) ||
+                !string.Equals(rollback.ClientInstanceId, clientInstanceId, StringComparison.Ordinal))
+                throw new InvalidOperationException("deployment_rollback_owner_mismatch");
+            BridgeDeploymentLockResult acquired = TryAcquireLock(slot, current.DeploymentId, operationId,
+                agentId, clientInstanceId, lockDuration);
+            if (!acquired.Acquired) throw new InvalidOperationException(acquired.CapacityState);
+            try
+            {
+                string previousPath = Path.Combine(root, slot, "deployments", SafePath(rollback.PreviousDeploymentId),
+                    "deployment.manifest.json");
+                BridgeDeploymentManifest previous = BridgeDurableJson.Read<BridgeDeploymentManifest>(previousPath);
+                if (previous == null || !VerifyDeployment(previous) ||
+                    !string.Equals(previous.ManifestFingerprint, rollback.PreviousManifestFingerprint,
+                        StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("deployment_rollback_manifest_invalid");
+                BridgeDurableJson.WriteAtomic(Path.Combine(root, slot, "current.json"), previous);
+                BridgeDurableJson.WriteAtomic(Path.Combine(root, slot, "rollback.json"), new BridgeDeploymentRollbackRecord
+                {
+                    DeploymentSlot = slot,
+                    CurrentDeploymentId = previous.DeploymentId,
+                    CurrentManifestFingerprint = previous.ManifestFingerprint,
+                    PreviousDeploymentId = current.DeploymentId,
+                    PreviousManifestFingerprint = current.ManifestFingerprint,
+                    OperationId = operationId,
+                    AgentId = agentId,
+                    ClientInstanceId = clientInstanceId,
+                    UpdatedAtUtc = clock.UtcNow
+                });
+                return previous;
+            }
+            finally
+            {
+                ReleaseLock(acquired.Lock.LockId, operationId, agentId, clientInstanceId);
+            }
+        }
+
         private static string ComputeManifestFingerprint(BridgeDeploymentManifest manifest)
         {
             return BridgeHashing.Sha256(string.Join("\n", new[]
@@ -522,6 +629,12 @@ namespace RimWorldDevBridge
                 manifest.ProducingAgentId ?? string.Empty,
                 manifest.Provenance ?? string.Empty,
                 manifest.LoadedAssemblyFingerprint ?? string.Empty,
+                manifest.BuildProvider ?? string.Empty,
+                manifest.ToolchainFingerprint ?? string.Empty,
+                manifest.BuildFingerprint ?? string.Empty,
+                manifest.PreviousDeploymentId ?? string.Empty,
+                manifest.PreviousManifestFingerprint ?? string.Empty,
+                manifest.RollbackAvailable ? "1" : "0",
                 string.Join(";", manifest.OutputArtifactHashes.OrderBy(item => item.Key,
                     StringComparer.OrdinalIgnoreCase).Select(item => item.Key + "=" + item.Value)),
                 string.Join(";", manifest.Assemblies.OrderBy(item => item.RelativePath,

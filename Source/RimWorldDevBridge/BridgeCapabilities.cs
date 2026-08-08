@@ -6,7 +6,7 @@ namespace RimWorldDevBridge
 {
     internal static class BridgeCapabilities
     {
-        internal const string Version = "stage3.bounded-diagnostics-v1";
+        internal const string Version = "stage4.trusted-artifact-lifecycle-v1";
 
         internal static BridgeResult Create(IEnumerable<BridgeCommandDescriptor> descriptors)
         {
@@ -24,8 +24,8 @@ namespace RimWorldDevBridge
             result.MutationClasses.AddRange(mutationClasses.Distinct(StringComparer.OrdinalIgnoreCase));
             result.SupportedRuntimeSlotCount = BridgeRuntime.SupportedRuntimeSlotCount;
             result.ConcurrentReadDiagnostics = true;
-            result.BuildProvider = "loaded-core-assembly";
-            result.DeploymentProvider = "atomic-fingerprint-bound-manifest";
+            result.BuildProvider = "trusted-registered-project+validated-prebuilt";
+            result.DeploymentProvider = "atomic-fingerprint-bound-manifest+rollback";
             result.AdapterReloadSupported = commands.Any(item =>
                 string.Equals(item.Name, "RELOAD_ADAPTERS", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(item.Name, "RELOAD_HOT_ADAPTERS", StringComparison.OrdinalIgnoreCase));
@@ -36,6 +36,10 @@ namespace RimWorldDevBridge
                 "runtime-fingerprint", "loaded-fingerprint-status",
                 "screenshot", "state-capture", "state-diff", "bounded-log", "harmony-inspection",
                 "feature-test", "redacted-diagnostics"
+            });
+            result.EvidenceTypes.AddRange(new[]
+            {
+                "trusted-build-manifest", "deployment-rollback", "adapter-lifecycle"
             });
             result.AuthorizationMechanism = "client-credential+write-lease+managed-sandbox";
             result.PlatformRestrictions.AddRange(new[]

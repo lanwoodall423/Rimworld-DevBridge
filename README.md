@@ -46,6 +46,12 @@ and bound to the originating operation and runtime identities; source paths and 
 are not returned. Feature-test execution remains serialized mutation work with its existing lease,
 confirmation, and idempotency requirements.
 
+## Stage 4 Artifact Lifecycle
+
+Stage 4 adds trusted registered-project builds and validated prebuilt artifacts without exposing arbitrary shell execution. Build outputs are operation-isolated, content/provenance-bound, and rejected when source, dirty-source, toolchain, dependency, framework, slot, or output identities change. Deployment stages and verifies exact outputs before atomically publishing a slot-bound manifest, retains rollback metadata, and never overwrites an incompatible active deployment.
+
+Adapter validation, publication, activation selection, reload, and rollback remain bounded operations on the single managed slot. Reuse requires exact profile, configuration, deployment, loaded-assembly, and slot identity. Unsupported reload selects managed replacement; attached or externally owned processes are refused. Build and deployment evidence reports hashes and stable diagnostics, not credentials or arbitrary paths.
+
 ## License
 
 Dev Bridge-owned source is released under the MIT License in `LICENSE`. The notice is included in
