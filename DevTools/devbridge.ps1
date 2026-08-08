@@ -732,7 +732,8 @@ function Invoke-Help {
         commands = @(
             "discover", "wake", "read --command <name>", "call <command>",
             "lease acquire|inspect|renew|release", "mutate --command <name>", "cancel --request-id <id>",
-            "context --package-id <id>", "describe --package-id <id>", "repo context", "adapter publish|reload",
+            "context --package-id <id>", "describe --package-id <id>", "repo context", "build --operation-id <id>",
+            "adapter validate|publish|activate|reload|rollback",
             "restart authorize-sandbox|revoke-sandbox|request|status|wait|register|launch|ensure",
             "goal ensure|status|wait|cancel|checkpoint|resume",
             "review request|list|get|resolve|cancel|wait|checkpoint|resume",
@@ -779,7 +780,8 @@ function Get-PackageRequiredFiles {
     return @(
         "About/About.xml", "LoadFolders.xml", "BRIDGE_MANIFEST.txt", "BRIDGE_HANDOFF.md", "LICENSE",
         "AGENTS.md", "1.6/Assemblies/RimWorldDevBridge.dll", "RestartCoordinator/RimWorldDevBridge.RestartCoordinator.exe",
-        "DevTools/devbridge.ps1", "DevTools/Send-RimWorldBridge.ps1", "DevTools/DEVBRIDGE_AGENT.md"
+        "DevTools/devbridge.ps1", "DevTools/Send-RimWorldBridge.ps1", "DevTools/DEVBRIDGE_AGENT.md",
+        "DevTools/Build-TrustedRimWorldArtifact.ps1", "Build/registered-builds.json"
     )
 }
 
