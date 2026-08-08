@@ -102,6 +102,24 @@ namespace RimWorldDevBridge
         internal static int ProcessIdForClients => Process.GetCurrentProcess().Id;
         internal static string CoreFingerprint => coreFingerprint ?? (coreFingerprint = ComputeCoreFingerprint());
         internal static string ActiveRuntimeSlotId => activeRuntimeSlotId;
+        internal static string ActiveManagedProfile
+        {
+            get
+            {
+                BridgeRuntimeSlotDefinition slot = RuntimeSlots?.Snapshot().FirstOrDefault(item =>
+                    string.Equals(item.RuntimeSlotId, activeRuntimeSlotId, StringComparison.Ordinal));
+                return slot?.ManagedProfile ?? "none";
+            }
+        }
+        internal static string ActiveConfigurationFingerprint
+        {
+            get
+            {
+                BridgeRuntimeSlotDefinition slot = RuntimeSlots?.Snapshot().FirstOrDefault(item =>
+                    string.Equals(item.RuntimeSlotId, activeRuntimeSlotId, StringComparison.Ordinal));
+                return slot?.ConfigFingerprint ?? "none";
+            }
+        }
 
         internal static BridgeDeploymentManager DeploymentManagerForWorkflow => DeploymentManager;
         internal static int SupportedRuntimeSlotCount => RuntimeSlots?.MaximumActiveProcesses ?? 1;
@@ -114,7 +132,7 @@ namespace RimWorldDevBridge
                 .FirstOrDefault(item => string.Equals(item.RuntimeSlotId, activeRuntimeSlotId,
                     StringComparison.Ordinal));
             BridgeProcessIdentity process = slot?.Process;
-            bool present = slot != null && slot.ActiveProcess;
+            bool present = slot?.Process != null;
             bool managed = present && slot.ManagedOwnership && process != null &&
                 process.Pid == ProcessIdForClients;
             BridgeActivationSelection selection = BridgeActivationSelector.Select(
@@ -432,8 +450,10 @@ namespace RimWorldDevBridge
                 }
                 if (allocation?.Slot != null)
                 {
-                    bool requiresCurrentProcess = operationKind != BridgeOperationKind.Build &&
-                        operationKind != BridgeOperationKind.Deployment;
+                    bool planningOnlyActivation = operationKind == BridgeOperationKind.Activation &&
+                        string.Equals(request.Command, "ACTIVATION_PLAN", StringComparison.OrdinalIgnoreCase);
+                    bool requiresCurrentProcess = !planningOnlyActivation &&
+                        operationKind != BridgeOperationKind.Build && operationKind != BridgeOperationKind.Deployment;
                     if (requiresCurrentProcess && !RegisterCurrentManagedProcess(request, allocation.Slot, identity))
                     {
                         RuntimeSlots.Release(allocation.Slot.RuntimeSlotId, joined.Operation.OperationId,

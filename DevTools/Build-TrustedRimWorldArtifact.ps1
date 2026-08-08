@@ -95,8 +95,20 @@ function Get-OutputMap([string]$root) {
     $map
 }
 
+function Get-OutputEntries($outputs) {
+    if ($null -eq $outputs) { return @() }
+    if ($outputs -is [System.Collections.IDictionary]) {
+        return @($outputs.GetEnumerator() | ForEach-Object {
+            [pscustomobject]@{ Name = [string]$_.Key; Value = [string]$_.Value }
+        })
+    }
+    return @($outputs.psobject.Properties | ForEach-Object {
+        [pscustomobject]@{ Name = [string]$_.Name; Value = [string]$_.Value }
+    })
+}
+
 function Get-ArtifactFingerprint($manifest) {
-    $outputs = ($manifest.outputs.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';'
+    $outputs = (Get-OutputEntries $manifest.outputs | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';'
     $assemblies = if ($manifest.assemblies) {
         ($manifest.assemblies | Sort-Object relativePath | ForEach-Object {
             "$($_.assemblyName)|$($_.assemblyVersion)|$($_.moduleVersionId)|$($_.sha256)|$($_.relativePath)"
@@ -112,7 +124,7 @@ function Get-ArtifactFingerprint($manifest) {
 
 function Get-LoadedAssemblyFingerprint([string]$root, $outputs) {
     $assemblies = @()
-    foreach ($output in $outputs.GetEnumerator() | Sort-Object Name) {
+    foreach ($output in Get-OutputEntries $outputs | Sort-Object Name) {
         if ([IO.Path]::GetExtension($output.Name) -ne '.dll') { continue }
         $path = Join-Path $root $output.Name
         try {
@@ -132,7 +144,7 @@ function Get-LoadedAssemblyFingerprint([string]$root, $outputs) {
             "$($_.assemblyName)|$($_.assemblyVersion)|$($_.moduleVersionId)|$($_.sha256)|$($_.relativePath)"
         }) -join "`n")
     }
-    return Get-TextHash ("no-assemblies`n" + (($outputs.GetEnumerator() | Sort-Object Name | ForEach-Object {
+    return Get-TextHash ("no-assemblies`n" + ((Get-OutputEntries $outputs | Sort-Object Name | ForEach-Object {
         "$($_.Name)=$($_.Value)"
     }) -join "`n"))
 }
@@ -166,6 +178,9 @@ try {
     if ($null -eq $registration) { throw 'build_provider_unregistered' }
     if ($TargetFramework -ne $registration.targetFramework) { throw 'build_framework_invalid' }
     $snapshot = Get-SourceSnapshot $repoRoot
+    $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
+    $toolchainFingerprint = Get-TextHash (($dotnet, (& $dotnet --version 2>$null)) -join '|')
+    $dependencyFingerprint = Get-TextHash (($RimWorldManagedDir, $RimWorldHarmonyPath) -join '|')
     $buildRoot = Join-Path $requestedOutput ('builds\' + $OperationId)
     if (Test-Path -LiteralPath $buildRoot) {
         if (@(Get-ChildItem -LiteralPath $buildRoot -Force).Count -gt 0) { throw 'build_output_already_exists' }
@@ -178,24 +193,44 @@ try {
         $manifestPath = Join-Path $artifactRoot 'artifact.manifest.json'
         if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'prebuilt_manifest_missing' }
         $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-        foreach ($name in @('operationId', 'agentId', 'clientInstanceId', 'sourceRevision', 'dirtySourceFingerprint', 'deploymentSlot')) {
+        foreach ($name in @('projectId', 'operationId', 'agentId', 'clientInstanceId', 'sourceRevision', 'dirtySourceFingerprint',
+            'configuration', 'targetFramework', 'dependencyFingerprint', 'deploymentSlot', 'buildProvider',
+            'toolchainFingerprint', 'buildFingerprint', 'provenance')) {
             if ([string]$manifest.$name -ne [string](@{ operationId = $OperationId; agentId = $AgentId; clientInstanceId = $ClientInstanceId; sourceRevision = $snapshot.sourceRevision; dirtySourceFingerprint = $snapshot.dirtySourceFingerprint; deploymentSlot = $DeploymentSlot }[$name])) {
-                throw ('prebuilt_' + $name + '_mismatch')
+                $expected = switch ($name) {
+                    'projectId' { $ProjectId }
+                    'configuration' { $Configuration }
+                    'targetFramework' { $TargetFramework }
+                    'dependencyFingerprint' { $dependencyFingerprint }
+                    'buildProvider' { 'dotnet-registered-project' }
+                    'toolchainFingerprint' { $toolchainFingerprint }
+                    'provenance' { "trusted-build|$ProjectId|$OperationId|$AgentId|$ClientInstanceId" }
+                    'buildFingerprint' { Get-TextHash (($snapshot.sourceRevision, $snapshot.dirtySourceFingerprint, $Configuration, $TargetFramework, $dependencyFingerprint, $toolchainFingerprint) -join "`n") }
+                    default { @{ operationId = $OperationId; agentId = $AgentId; clientInstanceId = $ClientInstanceId; sourceRevision = $snapshot.sourceRevision; dirtySourceFingerprint = $snapshot.dirtySourceFingerprint; deploymentSlot = $DeploymentSlot }[$name] }
+                }
+                if ([string]$manifest.$name -ne [string]$expected) { throw ('prebuilt_' + $name + '_mismatch') }
             }
         }
         $actualOutputs = Get-OutputMap $artifactRoot
         $expectedOutputs = @{}
         $manifest.outputs.psobject.Properties | ForEach-Object { $expectedOutputs[$_.Name] = [string]$_.Value }
         if ($actualOutputs.Count -ne $expectedOutputs.Count) { throw 'prebuilt_output_set_mismatch' }
+        if (-not $expectedOutputs.Contains($registration.outputName) -or $expectedOutputs.Count -ne 1) { throw 'prebuilt_output_set_mismatch' }
         foreach ($key in $expectedOutputs.Keys) {
             if (-not $actualOutputs.Contains($key) -or $actualOutputs[$key] -ne $expectedOutputs[$key]) { throw 'prebuilt_output_hash_mismatch' }
         }
+        $declaredLoaded = [string]$manifest.loadedAssemblyFingerprint
+        $actualLoaded = Get-LoadedAssemblyFingerprint $artifactRoot $actualOutputs
+        $manifest.assemblies = @($script:LoadedAssemblyMetadata)
+        $manifest.loadedAssemblyFingerprint = $actualLoaded
+        if ($declaredLoaded -ne [string]$actualLoaded) { throw 'prebuilt_loaded_fingerprint_mismatch' }
+        $computedArtifact = Get-ArtifactFingerprint $manifest
+        if ([string]$manifest.artifactFingerprint -ne [string]$computedArtifact) { throw 'prebuilt_artifact_fingerprint_mismatch' }
         $result = [ordered]@{ ok = $true; status = 'OK'; code = 'prebuilt_artifact_validated'; manifest = $manifest; artifactRoot = $artifactRoot }
     }
     else {
         $projectPath = Join-Path $repoRoot $registration.projectPath.Replace('/', '\')
         if (-not (Test-Path -LiteralPath $projectPath -PathType Leaf)) { throw 'registered_project_missing' }
-        $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
         $buildArgs = @('build', $projectPath, '-c', $Configuration, "-p:DevBridgeGameOutputRoot=$buildRoot")
         if (-not [string]::IsNullOrWhiteSpace($RimWorldManagedDir)) { $buildArgs += "-p:RimWorldManagedDir=$RimWorldManagedDir" }
         if (-not [string]::IsNullOrWhiteSpace($RimWorldHarmonyPath)) { $buildArgs += "-p:RimWorldHarmonyPath=$RimWorldHarmonyPath" }

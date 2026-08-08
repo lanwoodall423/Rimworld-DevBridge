@@ -2091,6 +2091,7 @@ function New-GoalOperation([string] $goalId, [string] $desiredState, [string] $p
         savePath = $null
         fixtureId = $null
         fixtureStagedPath = $null
+        fixtureSourceSha256 = $null
         gameIdentity = $null
         saveIdentity = $null
         mapId = $null
@@ -2191,6 +2192,18 @@ function Wait-GoalOperation([string] $userRoot, [string] $goalId, [int] $timeout
     return $result
 }
 
+function Get-RegisteredWorkflowPhaseIds {
+    return @("validate_input", "build_artifact", "reserve_capacity", "deploy_artifact", "activate_runtime",
+        "load_test_state", "wait_test_ready", "setup", "run_tests", "collect_evidence", "cleanup", "finalize")
+}
+
+function Test-WorkflowActive([string] $userRoot, $state) {
+    $current = Read-GoalOperation $userRoot ([string]$state.goalId)
+    return $null -ne $current -and [string]$current.operationId -eq [string]$state.operationId -and
+        [string]$current.operationState -notin @("cancelled", "checkpointed") -and
+        -not [bool]$current.cancellationRequested
+}
+
 function Add-WorkflowPhase($state, [string] $phase) {
     $completed = @($state.completedPhases)
     if ($completed -notcontains $phase) { $completed += $phase }
@@ -2221,12 +2234,44 @@ function Get-WorkflowValues([string[]] $values, [string] $bridgeRoot, [string] $
         $value = Get-Value $values $name
         if (-not [string]::IsNullOrWhiteSpace([string]$value)) { $result += @($name, $value) }
     }
+    if ([string]::IsNullOrWhiteSpace([string](Get-Value $values "--managed-profile"))) {
+        $result += @("--managed-profile", "managed-test")
+    }
+    if ([string]::IsNullOrWhiteSpace([string](Get-Value $values "--configuration-fingerprint"))) {
+        $result += @("--configuration-fingerprint", "none")
+    }
+    if ([bool]$script:WorkflowKeepRunning) { $result += "--keep-running" }
     return $result
+}
+
+function Set-WorkflowOption([string[]] $values, [string] $name, [string] $value) {
+    $result = @()
+    for ($index = 0; $index -lt @($values).Count; $index++) {
+        $item = [string]$values[$index]
+        if ($item -eq $name) { $index++; continue }
+        if ($item.StartsWith($name + "=", [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $result += $item
+    }
+    if (-not [string]::IsNullOrWhiteSpace($value)) { $result += @($name, $value) }
+    return ,$result
 }
 
 function Get-WorkflowLease([string] $userRoot, [string[]] $values, [string] $session,
     [string] $agentId, [string] $clientId) {
     return Get-LeaseToken $userRoot (Get-Value $values "--lease-token") $session $agentId $clientId
+}
+
+function Revoke-WorkflowLease([string] $bridgeRoot, [string] $userRoot, [string[]] $values,
+    $state, $agent, [string] $clientId, $config) {
+    try {
+        $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
+        $session = [string]$status.session
+        if ([string]::IsNullOrWhiteSpace($session)) { $session = [string]$state.sessionId }
+        $lease = Get-WorkflowLease $userRoot $values $session $agent.value $clientId
+        if ([string]::IsNullOrWhiteSpace($lease)) { return $true }
+        $revoke = Invoke-BridgeCommand "REVOKE_WRITE_LEASE" "" $values $true ("cancel-" + [string]$state.operationId) $lease $false
+        return $revoke.status -in @("OK", "PARTIAL")
+    } catch { return $false }
 }
 
 function Resolve-WorkflowFixturePath([string] $userRoot, [string] $fixtureId) {
@@ -2244,14 +2289,20 @@ function Resolve-WorkflowFixturePath([string] $userRoot, [string] $fixtureId) {
 function Stage-WorkflowFixture([string] $userRoot, [string] $fixtureId, $state) {
     $source = Resolve-WorkflowFixturePath $userRoot $fixtureId
     if ([string]::IsNullOrWhiteSpace($source)) { throw "workflow_fixture_not_found" }
+    $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToUpperInvariant()
     $saveRoot = Join-Path $userRoot "Saves"
     [IO.Directory]::CreateDirectory($saveRoot) | Out-Null
     $saveName = "DevBridgeFixture-" + $fixtureId
     $target = Join-Path $saveRoot ($saveName + ".rws")
     if (Test-Path -LiteralPath $target -PathType Leaf) {
         if ([string]$state.fixtureStagedPath -ne $target) { throw "workflow_fixture_target_exists" }
+        if ([string]$state.fixtureSourceSha256 -ne $sourceHash -or
+            (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToUpperInvariant() -ne $sourceHash) {
+            throw "workflow_fixture_integrity_mismatch"
+        }
         Set-GoalProperty $state "savePath" $saveName
         Set-GoalProperty $state "fixtureStagedPath" $target
+        Set-GoalProperty $state "fixtureSourceSha256" $sourceHash
         return $saveName
     }
     $temporary = $target + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
@@ -2265,7 +2316,35 @@ function Stage-WorkflowFixture([string] $userRoot, [string] $fixtureId, $state) 
     }
     Set-GoalProperty $state "savePath" $saveName
     Set-GoalProperty $state "fixtureStagedPath" $target
+    Set-GoalProperty $state "fixtureSourceSha256" $sourceHash
     return $saveName
+}
+
+function Test-WorkflowFixtureIntegrity($state) {
+    $path = [string]$state.fixtureStagedPath
+    $expected = [string]$state.fixtureSourceSha256
+    if ([string]::IsNullOrWhiteSpace($path) -or [string]::IsNullOrWhiteSpace($expected)) { return $false }
+    try { return (Test-Path -LiteralPath $path -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToUpperInvariant() -eq $expected }
+    catch { return $false }
+}
+
+function Resolve-WorkflowSaveSelection([string] $userRoot, [string] $savePath) {
+    if ([string]::IsNullOrWhiteSpace($savePath)) { throw "workflow_save_required" }
+    $candidate = $savePath.Trim()
+    if ([IO.Path]::IsPathRooted($candidate) -or $candidate.Contains('\') -or $candidate.Contains('/')) {
+        $saveRoot = [IO.Path]::GetFullPath((Join-Path $userRoot "Saves")).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        $full = [IO.Path]::GetFullPath($candidate)
+        if (-not $full.StartsWith($saveRoot, [StringComparison]::OrdinalIgnoreCase) -or
+            -not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "workflow_save_source_forbidden" }
+        $candidate = [IO.Path]::GetFileNameWithoutExtension($full)
+    } else {
+        if ($candidate.EndsWith('.rws', [StringComparison]::OrdinalIgnoreCase)) {
+            $candidate = [IO.Path]::GetFileNameWithoutExtension($candidate)
+        }
+    }
+    if ($candidate -notmatch '^[A-Za-z0-9_-]{1,96}$') { throw "workflow_save_name_invalid" }
+    return $candidate
 }
 
 function Remove-WorkflowBuildOutput($state) {
@@ -2349,7 +2428,7 @@ function Set-WorkflowFailure($state, [string] $phase, [string] $code, [string] $
         Set-GoalProperty $state "failedPhases" (@($state.failedPhases) + $phaseId)
     }
     Invoke-WorkflowFailureCleanup $state
-    $registeredPhases = @("validate_input", "build_artifact", "reserve_capacity", "deploy_artifact", "activate_runtime", "load_test_state", "wait_test_ready", "setup", "run_tests", "collect_evidence", "cleanup", "finalize")
+    $registeredPhases = Get-RegisteredWorkflowPhaseIds
     Set-GoalProperty $state "notRunPhases" @($registeredPhases | Where-Object {
         @($state.completedPhases) -notcontains $_ -and @($state.skippedPhases) -notcontains $_ -and
             @($state.deniedPhases) -notcontains $_ -and @($state.failedPhases) -notcontains $_
@@ -2360,6 +2439,11 @@ function Set-WorkflowFailure($state, [string] $phase, [string] $code, [string] $
 
 function Invoke-WorkflowFailureCleanup($state) {
     $cleanupComplete = (Remove-WorkflowBuildOutput $state) -and (Remove-WorkflowStagedFixture $state)
+    if ($cleanupComplete -and $script:WorkflowBridgeRoot -and $script:WorkflowAgent) {
+        $cleanupComplete = Revoke-WorkflowLease $script:WorkflowBridgeRoot $script:WorkflowUserRoot `
+            $script:WorkflowValues $state $script:WorkflowAgent $script:WorkflowClientId $script:WorkflowConfig
+        if ($cleanupComplete) { Clear-LeaseState $script:WorkflowUserRoot $script:WorkflowAgent.value $script:WorkflowClientId }
+    }
     $runtimeAcquired = @($state.completedPhases) -contains "deploy_artifact" -or
         @($state.completedPhases) -contains "activate_runtime" -or [int]$state.pid -gt 0
     if ($runtimeAcquired) {
@@ -2477,10 +2561,16 @@ function Wait-WorkflowTestReady([string[]] $values, [string] $bridgeRoot, [strin
 function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [string] $userRoot,
     $state, $agent, $config) {
     $script:WorkflowUserRoot = $userRoot
+    $script:WorkflowBridgeRoot = $bridgeRoot
+    $script:WorkflowValues = $values
+    $script:WorkflowAgent = $agent
+    $script:WorkflowConfig = $config
+    $script:WorkflowKeepRunning = [bool]$state.keepRunning
     $goalId = [string]$state.goalId
     $operationId = [string]$state.operationId
     $clientId = [string]$state.clientInstanceId
     $participantId = [string]$state.participantId
+    if (-not (Test-WorkflowActive $userRoot $state)) { return Get-GoalResponse (Read-GoalOperation $userRoot $goalId) }
     $workflowValues = Get-WorkflowValues $values $bridgeRoot $userRoot $agent.value $clientId $participantId $operationId $goalId
     $deadline = Get-GoalDeadline ([string]$state.overallDeadlineUtc) 600000
     $savePath = Get-Value $values "--save-path"
@@ -2493,12 +2583,20 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
     if ([string]::IsNullOrWhiteSpace($savePath)) {
         try { $savePath = Stage-WorkflowFixture $userRoot $fixtureId $state }
         catch {
-            $fixtureCode = if ($_.Exception.Message -in @("workflow_fixture_target_exists", "workflow_fixture_stage_failed")) { $_.Exception.Message } else { "workflow_fixture_not_found" }
+            $fixtureCode = if ($_.Exception.Message -in @("workflow_fixture_target_exists", "workflow_fixture_stage_failed", "workflow_fixture_integrity_mismatch")) { $_.Exception.Message } else { "workflow_fixture_not_found" }
             return Set-WorkflowFailure $state "LOAD_TEST_STATE" $fixtureCode "The configured fixture could not be staged into the managed save root." $false
         }
     }
+    if (-not [string]::IsNullOrWhiteSpace($fixtureId) -and -not (Test-WorkflowFixtureIntegrity $state)) {
+        return Set-WorkflowFailure $state "LOAD_TEST_STATE" "workflow_fixture_integrity_mismatch" "The staged fixture no longer matches its registered source." $false
+    }
+    if (-not [string]::IsNullOrWhiteSpace($savePath)) {
+        try { $savePath = Resolve-WorkflowSaveSelection $userRoot $savePath }
+        catch { return Set-WorkflowFailure $state "LOAD_TEST_STATE" $_.Exception.Message "The configured save selection is not safe or available." $false }
+    }
     Set-GoalProperty $state "savePath" $savePath
     Set-GoalProperty $state "fixtureId" $fixtureId
+    $workflowValues = Set-WorkflowOption $workflowValues "--save-path" $savePath
     if (-not (@($state.completedPhases) -contains "validate_input")) {
         Set-WorkflowPhase $state "VALIDATE_INPUT" "workflow_input_validated"
         Add-WorkflowPhase $state "validate_input"
@@ -2507,6 +2605,8 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
         Set-WorkflowPhase $state "BUILD_ARTIFACT" "workflow_build_in_progress" "build" "goal wait --goal-id $goalId"
         $buildScript = Join-Path $PSScriptRoot "Build-TrustedRimWorldArtifact.ps1"
         $buildRoot = Join-Path $userRoot ("Coordination\trusted-builds\" + $operationId)
+        Set-GoalProperty $state "artifactRoot" $buildRoot
+        Write-GoalDriverState $userRoot $state | Out-Null
         $buildArgs = @("-ProjectId", "Lan.RimWorldDevBridge", "-OperationId", $operationId,
             "-AgentId", $agent.value, "-ClientInstanceId", $clientId, "-OutputDirectory", $buildRoot,
             "-SourceRoot", (Join-Path $PSScriptRoot ".."), "-Configuration", "Release",
@@ -2545,6 +2645,7 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
         Add-WorkflowPhase $state "reserve_capacity"
     }
     if (-not (@($state.completedPhases) -contains "deploy_artifact")) {
+        if (-not (Test-WorkflowActive $userRoot $state)) { return Get-GoalResponse (Read-GoalOperation $userRoot $goalId) }
         $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
         $lease = Get-WorkflowLease $userRoot $values ([string]$status.session) $agent.value $clientId
         if ([string]::IsNullOrWhiteSpace($lease)) {
@@ -2569,6 +2670,7 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
         Write-GoalDriverState $userRoot $state | Out-Null
     }
     if (-not (@($state.completedPhases) -contains "activate_runtime")) {
+        if (-not (Test-WorkflowActive $userRoot $state)) { return Get-GoalResponse (Read-GoalOperation $userRoot $goalId) }
         Set-WorkflowPhase $state "ACTIVATE_RUNTIME" "workflow_activation_in_progress" "bridge" "goal wait --goal-id $goalId"
         $activationValues = @($workflowValues + @("--runtime-slot-id", [string]$state.runtimeSlotId,
             "--deployment-id", [string]$state.deploymentId, "--artifact-fingerprint", [string]$state.artifactFingerprint,
@@ -2675,14 +2777,23 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
     $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
     $lease = Get-WorkflowLease $userRoot $values ([string]$status.session) $agent.value $clientId
     if (-not [string]::IsNullOrWhiteSpace($savePath) -and -not (@($state.completedPhases) -contains "load_test_state")) {
+        if (-not (Test-WorkflowActive $userRoot $state)) { return Get-GoalResponse (Read-GoalOperation $userRoot $goalId) }
         if ([string]::IsNullOrWhiteSpace($lease)) { Set-WorkflowPhase $state "WAITING_FOR_AUTHORIZATION" "workflow_authorization_pending" "authorization" "grant the existing write lease, then retry goal wait" "waiting_authorization"; return Get-GoalResponse $state }
         Set-WorkflowPhase $state "LOAD_TEST_STATE" "workflow_loading_test_state" "map" "goal wait --goal-id $goalId"
-        $load = Invoke-BridgeCommand "LOAD_GAME" $savePath $workflowValues $true ("load-" + $operationId) $lease $false
+        $loadValues = Set-WorkflowOption $workflowValues "--operation-id" ("load-" + $operationId)
+        $loadValues = Set-WorkflowOption $loadValues "--operation-kind" "SaveLoad"
+        $loadValues = Set-WorkflowOption $loadValues "--mutation-scope" "load_test_state"
+        $load = Invoke-BridgeCommand "LOAD_GAME" $savePath $loadValues $true ("load-" + $operationId) $lease $false
         if ($load.status -notin @("OK", "PARTIAL")) { return Set-WorkflowFailure $state "LOAD_TEST_STATE" ([string]$load.code) ([string]$load.message) $true }
         Add-WorkflowPhase $state "load_test_state"
         Write-GoalDriverState $userRoot $state | Out-Null
     } elseif (@($state.completedPhases) -notcontains "load_test_state") {
         return Set-WorkflowFailure $state "LOAD_TEST_STATE" "workflow_fixture_unsupported" "No registered fixture loader is available for the supplied fixture ID." $false
+    }
+    if (@($state.completedPhases) -notcontains "wait_test_ready") {
+        if (-not (Wait-WorkflowTestReady $values $bridgeRoot $userRoot $state $agent $config $deadline)) {
+            return Get-GoalResponse $state
+        }
     }
     $saveInfo = Invoke-BridgeCommand "SAVE_INFO" "" $workflowValues
     if ($saveInfo.status -notin @("OK", "PARTIAL")) {
@@ -2694,10 +2805,8 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
     Write-GoalDriverState $userRoot $state | Out-Null
     $status = Get-BridgeStatus $bridgeRoot $userRoot $agent.value $config
     $lease = Get-WorkflowLease $userRoot $values ([string]$status.session) $agent.value $clientId
-    if (-not (@($state.completedPhases) -contains "wait_test_ready")) {
-        if (-not (Wait-WorkflowTestReady $values $bridgeRoot $userRoot $state $agent $config $deadline)) {
-            return Get-GoalResponse $state
-        }
+    if (-not (Wait-WorkflowTestReady $values $bridgeRoot $userRoot $state $agent $config $deadline)) {
+        return Get-GoalResponse $state
     }
     if (@($state.completedPhases) -notcontains "setup" -and @($state.skippedPhases) -notcontains "setup") {
         Set-GoalProperty $state "skippedPhases" (@($state.skippedPhases) + "setup")
@@ -2705,17 +2814,30 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
         Write-GoalDriverState $userRoot $state | Out-Null
     }
     if (@($state.completedPhases) -notcontains "run_tests") {
+        if (-not (Test-WorkflowActive $userRoot $state)) { return Get-GoalResponse (Read-GoalOperation $userRoot $goalId) }
         if ([string]::IsNullOrWhiteSpace($lease)) { Set-WorkflowPhase $state "WAITING_FOR_AUTHORIZATION" "workflow_authorization_pending" "authorization" "grant the existing write lease, then retry goal wait" "waiting_authorization"; return Get-GoalResponse $state }
         Set-WorkflowPhase $state "RUN_TESTS" "workflow_tests_in_progress" "test" "goal wait --goal-id $goalId"
-        $tests = Invoke-BridgeCommand "RUN_FEATURE_TESTS" "" $workflowValues $true ("tests-" + $operationId) $lease $false
+        $testValues = Set-WorkflowOption $workflowValues "--operation-id" ("tests-" + $operationId)
+        $testValues = Set-WorkflowOption $testValues "--operation-kind" "Verification"
+        $testValues = Set-WorkflowOption $testValues "--mutation-scope" "run_tests"
+        $tests = Invoke-BridgeCommand "RUN_FEATURE_TESTS" "" $testValues $true ("tests-" + $operationId) $lease $false
         if ($tests.status -notin @("OK", "PARTIAL")) { return Set-WorkflowFailure $state "RUN_TESTS" ([string]$tests.code) ([string]$tests.message) $true }
         Set-GoalProperty $state "testResult" $tests
         Add-WorkflowPhase $state "run_tests"
         Write-GoalDriverState $userRoot $state | Out-Null
     }
     if (@($state.completedPhases) -notcontains "collect_evidence") {
+        if (-not (Test-WorkflowActive $userRoot $state)) { return Get-GoalResponse (Read-GoalOperation $userRoot $goalId) }
         Set-WorkflowPhase $state "COLLECT_EVIDENCE" "workflow_evidence_in_progress" "none" "goal wait --goal-id $goalId"
-        $capture = Invoke-BridgeCommand "CAPTURE_STATE" ("name=workflow-" + $goalId) $workflowValues $false $null $null $false
+        $evidenceValues = Set-WorkflowOption $workflowValues "--runtime-slot-id" ([string]$state.runtimeSlotId)
+        $evidenceValues = Set-WorkflowOption $evidenceValues "--deployment-id" ([string]$state.deploymentId)
+        $evidenceValues = Set-WorkflowOption $evidenceValues "--artifact-fingerprint" ([string]$state.artifactFingerprint)
+        $evidenceValues = Set-WorkflowOption $evidenceValues "--loaded-assembly-fingerprint" ([string]$state.loadedAssemblyFingerprint)
+        $evidenceValues = Set-WorkflowOption $evidenceValues "--expected-process-id" ([string]$state.pid)
+        $evidenceValues = Set-WorkflowOption $evidenceValues "--expected-process-start-identity" ([string]$state.processStartIdentity)
+        $evidenceValues = Set-WorkflowOption $evidenceValues "--expected-process-session-id" ([string]$state.sessionId)
+        $evidenceValues = Set-WorkflowOption $evidenceValues "--expected-process-lifecycle-generation" ([string]$state.lifecycleGeneration)
+        $capture = Invoke-BridgeCommand "CAPTURE_STATE" ("name=workflow-" + $goalId) $evidenceValues $false $null $null $false
         if ($capture.status -notin @("OK", "PARTIAL")) { return Set-WorkflowFailure $state "COLLECT_EVIDENCE" ([string]$capture.code) ([string]$capture.message) $true }
         Set-GoalProperty $state "evidence" @($capture.evidence)
         Add-WorkflowPhase $state "collect_evidence"
@@ -2749,7 +2871,7 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
     Add-WorkflowPhase $state "cleanup"
     Set-WorkflowPhase $state "FINALIZE" "workflow_verified" "none" "none" "succeeded"
     Add-WorkflowPhase $state "finalize"
-    $registeredPhases = @("validate_input", "build_artifact", "reserve_capacity", "deploy_artifact", "activate_runtime", "load_test_state", "wait_test_ready", "setup", "run_tests", "collect_evidence", "cleanup", "finalize")
+    $registeredPhases = Get-RegisteredWorkflowPhaseIds
     $notRun = @($registeredPhases | Where-Object {
         @($state.completedPhases) -notcontains $_ -and @($state.skippedPhases) -notcontains $_ -and
             @($state.deniedPhases) -notcontains $_ -and @($state.failedPhases) -notcontains $_
@@ -2923,8 +3045,21 @@ function Invoke-Goal([string[]] $values) {
                 $script:ExitCode = 4
                 return New-ErrorResult "goal_owner_mismatch" "The goal belongs to a different client participant."
             }
+            $leaseReleased = Revoke-WorkflowLease $bridgeRoot $userRoot $values $state $agent $clientInstance.value $config
+            if (-not $leaseReleased) {
+                Set-GoalProperty $state "resourcesReleased" $false
+                Set-GoalProperty $state "cleanupStatus" "pending"
+                Set-GoalProperty $state "terminalResultCode" "goal_cleanup_pending"
+                Set-GoalProperty $state "terminalResultDetail" "The workflow lease could not be revoked yet."
+                Set-GoalProperty $state "recoverable" $true
+                Set-GoalProperty $state "retrySafe" $true
+                Set-GoalProperty $state "nextAction" ("goal " + $operation + " --goal-id " + $goalId)
+                Write-GoalOperation $userRoot $state | Out-Null
+                return Get-GoalResponse $state (Get-Value $values "--correlation-id")
+            }
             Clear-LeaseState $userRoot $agent.value $clientInstance.value
             Set-GoalProperty $state "resourcesReleased" $true
+            Set-GoalProperty $state "cleanupStatus" "complete"
             Set-GoalProperty $state "cancellationRequested" ($operation -eq "cancel")
             Set-GoalProperty $state "operationState" $(if ($operation -eq "cancel") { "cancelled" } else { "checkpointed" })
             Set-GoalProperty $state "phase" $(if ($operation -eq "cancel") { "CANCELLED" } else { "READY_AWAITING_HUMAN" })
