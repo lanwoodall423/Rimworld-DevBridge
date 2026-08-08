@@ -157,6 +157,35 @@ public sealed class CanonicalClient
         return InvokeAsync("build", values, correlationId, timeoutMs, cancellationToken);
     }
 
+    public Task<McpToolResponse> EnsureBuildToVerificationAsync(string goalId, string? savePath,
+        string? fixtureId, string? prebuiltArtifactPath, int timeoutMs, int noProgressTimeoutMs, string? agentId,
+        string? clientInstanceId, string? participantId, string correlationId, CancellationToken cancellationToken)
+    {
+        if (!SafeId(goalId) || (string.IsNullOrWhiteSpace(savePath) && string.IsNullOrWhiteSpace(fixtureId)) ||
+            (!string.IsNullOrWhiteSpace(savePath) && !SafeText(savePath, 1024, false)) ||
+            (!string.IsNullOrWhiteSpace(fixtureId) && !SafeId(fixtureId)) ||
+            (!string.IsNullOrWhiteSpace(prebuiltArtifactPath) && !SafeText(prebuiltArtifactPath, 1024, false)))
+            return Task.FromResult(McpToolResponse.Error("workflow_input_invalid",
+                "The registered workflow input is invalid.", correlationId));
+        var values = new List<string> { "ensure", "--goal-id=" + goalId,
+            "--desired-state=test_ready", "--requested-workflow=build-to-verification-v1",
+            "--timeout-ms=" + timeoutMs, "--no-progress-timeout-ms=" + noProgressTimeoutMs };
+        AddIdentity(values, agentId, clientInstanceId, participantId, correlationId);
+        if (!string.IsNullOrWhiteSpace(savePath)) values.Add("--save-path=" + savePath);
+        if (!string.IsNullOrWhiteSpace(fixtureId)) values.Add("--fixture-id=" + fixtureId);
+        if (!string.IsNullOrWhiteSpace(prebuiltArtifactPath)) values.Add("--prebuilt-artifact-path=" + prebuiltArtifactPath);
+        return InvokeAsync("goal", values, correlationId, timeoutMs, cancellationToken);
+    }
+
+    private static void AddIdentity(List<string> values, string? agentId, string? clientInstanceId,
+        string? participantId, string correlationId)
+    {
+        if (!string.IsNullOrWhiteSpace(agentId)) values.Add("--agent-id=" + agentId);
+        if (!string.IsNullOrWhiteSpace(clientInstanceId)) values.Add("--client-instance-id=" + clientInstanceId);
+        if (!string.IsNullOrWhiteSpace(participantId)) values.Add("--participant-id=" + participantId);
+        values.Add("--correlation-id=" + correlationId);
+    }
+
     public Task<McpToolResponse> PublishAdapterAsync(string repositoryRoot, string operationId,
         string runtimeSlotId, string correlationId, int timeoutMs, CancellationToken cancellationToken)
     {

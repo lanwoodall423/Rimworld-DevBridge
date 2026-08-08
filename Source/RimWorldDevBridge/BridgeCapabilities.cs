@@ -6,7 +6,7 @@ namespace RimWorldDevBridge
 {
     internal static class BridgeCapabilities
     {
-        internal const string Version = "stage4.trusted-artifact-lifecycle-v1";
+        internal const string Version = "stage5.registered-verification-v1";
 
         internal static BridgeResult Create(IEnumerable<BridgeCommandDescriptor> descriptors)
         {
@@ -29,7 +29,7 @@ namespace RimWorldDevBridge
             result.AdapterReloadSupported = commands.Any(item =>
                 string.Equals(item.Name, "RELOAD_ADAPTERS", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(item.Name, "RELOAD_HOT_ADAPTERS", StringComparison.OrdinalIgnoreCase));
-            result.SaveFixtureSupported = false;
+            result.SaveFixtureSupported = true;
             result.EvidenceTypes.AddRange(new[]
             {
                 "status", "operation", "process", "build-status", "deployment-status", "deployment", "artifact",
@@ -51,6 +51,8 @@ namespace RimWorldDevBridge
                 "owner-thread-Unity-Verse-access"
             });
             result.Add("capabilityVersion", Version)
+                .Add("registeredWorkflows", BridgeRegisteredWorkflows.BuildToVerificationId)
+                .Add("registeredWorkflowFinalRuntimePolicy", "keep_running")
                 .Add("supportedOperationStates", string.Join(",", result.SupportedOperationStates))
                 .Add("supportedOperationKinds", string.Join(",", result.SupportedOperationKinds))
                 .Add("supportedRuntimeSlotCount", result.SupportedRuntimeSlotCount)
@@ -58,6 +60,7 @@ namespace RimWorldDevBridge
                 .Add("authorizationMechanism", result.AuthorizationMechanism);
             foreach (string operation in result.ReadOperations) result.AddLine("read=" + operation);
             foreach (string mutation in result.MutationClasses) result.AddLine("mutation=" + mutation);
+            result.AddLine("workflow=" + BridgeRegisteredWorkflows.BuildToVerificationId);
             return result;
         }
 

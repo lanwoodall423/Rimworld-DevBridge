@@ -92,6 +92,27 @@ try {
     $persistedEnsure = Get-Content -LiteralPath (Join-Path $completedPath ("goal-{0}.json" -f $goalId)) -Raw | ConvertFrom-Json
     Assert-Goal ([int]$persistedEnsure.timeoutMs -eq 3000 -and [int]$persistedEnsure.noProgressTimeoutMs -eq 1000) 'goal timeout policy was not persisted from the request'
 
+    $workflowGoalId = 'goal-workflow-failure-' + [Guid]::NewGuid().ToString('N')
+    $missingPrebuilt = Join-Path $UserRoot 'missing-prebuilt.manifest.json'
+    $fixtureId = 'fixture-workflow-test'
+    $fixtureRoot = Join-Path $UserRoot 'Coordination\fixtures'
+    [IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $fixtureRoot ($fixtureId + '.rws')), 'fixture-test-state')
+    $workflowFailure = Invoke-GoalClient @(
+        'ensure', "--goal-id=$workflowGoalId", '--desired-state=test_ready',
+        '--requested-workflow=build-to-verification-v1', "--fixture-id=$fixtureId",
+        "--prebuilt-artifact-path=$missingPrebuilt", '--timeout-ms=60000', '--no-progress-timeout-ms=1000'
+    ) 0
+    Assert-Goal ([string]$workflowFailure.requestedWorkflow -eq 'build-to-verification-v1') 'registered workflow identity was not persisted'
+    Assert-Goal ([string]$workflowFailure.fixtureId -eq $fixtureId) 'fixture selection was not persisted'
+    Assert-Goal ([string]$workflowFailure.operationState -eq 'failed' -and
+        @($workflowFailure.failedPhases) -contains 'build_artifact') 'workflow failure phase was not recorded canonically'
+    Assert-Goal (@($workflowFailure.notRunPhases) -contains 'run_tests' -and
+        @($workflowFailure.notRunPhases) -notcontains 'build_artifact') 'workflow report falsely marked phases passed or omitted'
+    Assert-Goal ([string]$workflowFailure.cleanupStatus -eq 'complete' -and
+        $workflowFailure.resourcesReleased -eq $true) 'workflow failure cleanup was not terminal and idempotent'
+    Assert-Goal (-not (Test-Path -LiteralPath (Join-Path $UserRoot ('Saves\DevBridgeFixture-' + $fixtureId + '.rws')))) 'staged fixture was not cleaned up'
+
     $duplicate = Invoke-GoalClient @('ensure', "--goal-id=$goalId", '--desired-state=test_ready') 3
     Assert-Goal ([string]$duplicate.operationId -eq [string]$ensure.operationId) 'duplicate goal created a new operation'
 

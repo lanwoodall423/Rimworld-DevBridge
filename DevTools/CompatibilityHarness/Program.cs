@@ -28,6 +28,8 @@ internal static class Program
         Run("agent identity isolation", AgentIdentityIsolation);
         Run("multi-agent identity reconnect and spoofing", MultiAgentIdentityReconnectAndSpoofing);
         Run("shared operation coalescing and abandonment", SharedOperationCoalescingAndAbandonment);
+        Run("registered workflow definition", RegisteredWorkflowDefinition);
+        Run("trusted workflow deployment", TrustedWorkflowDeployment);
         Run("serialized operation state machine", SerializedOperationStateMachine);
         Run("capability description matches topology", CapabilityDescriptionMatchesTopology);
         Run("artifact deployment fingerprint and lock isolation", ArtifactDeploymentFingerprintAndLockIsolation);
@@ -116,6 +118,93 @@ internal static class Program
         int exitCode = failed == 0 ? 0 : 1;
         try { Directory.Delete(HarnessUserRoot, true); } catch { }
         return exitCode;
+    }
+
+    private static void RegisteredWorkflowDefinition()
+    {
+        Check(BridgeRegisteredWorkflows.TryGet(BridgeRegisteredWorkflows.BuildToVerificationId,
+            out BridgeRegisteredWorkflowDefinition workflow), "registered workflow missing");
+        Equal(1, workflow.Version, "workflow version");
+        Equal(1, workflow.MaximumRuntimeSlots, "workflow slot topology");
+        Check(workflow.SupportsPrebuiltArtifacts && workflow.SupportsSaveOrFixture,
+            "workflow input capabilities");
+        Equal("keep_running", workflow.FinalRuntimePolicy, "workflow final runtime policy");
+        Check(workflow.Phases.Count == 12 && workflow.Phases.Any(phase => phase.Name == "run_tests") &&
+            workflow.Phases.Any(phase => phase.Name == "cleanup"), "workflow phases");
+        Check(workflow.Phases.All(phase => phase.TimeoutMs > 0 && phase.NoProgressTimeoutMs > 0 &&
+            phase.Checkpoint && phase.Cleanup == "cleanup_registered_resources" &&
+            phase.Evidence.Count > 0 && !string.IsNullOrWhiteSpace(phase.SuccessPostcondition)),
+            "workflow phase contracts");
+        Equal("build_artifact", workflow.Phases.Single(phase => phase.Name == "reserve_capacity").Dependencies.Single(),
+            "workflow dependency chain");
+        Equal("load_test_state", workflow.Phases.Single(phase => phase.Name == "wait_test_ready").Dependencies.Single(),
+            "test-ready dependency");
+        Check(!BridgeRegisteredWorkflows.TryGet("caller-defined-workflow", out _),
+            "caller-defined workflow was accepted");
+        BridgeRegisteredWorkflowDefinition copy;
+        Check(BridgeRegisteredWorkflows.TryGet(BridgeRegisteredWorkflows.BuildToVerificationId, out copy) &&
+            !ReferenceEquals(workflow, copy) && !ReferenceEquals(workflow.Phases[0], copy.Phases[0]),
+            "workflow definition was not cloned");
+    }
+
+    private static void TrustedWorkflowDeployment()
+    {
+        string operationId = "workflow-deploy-operation";
+        string agentId = "workflow-deploy-agent";
+        string clientId = "workflow-deploy-client";
+        string slotId = "workflow-deploy-slot";
+        string artifactRoot = Path.Combine(HarnessUserRoot, "Coordination", "trusted-builds", operationId,
+            "builds", operationId);
+        Directory.CreateDirectory(artifactRoot);
+        string output = Path.Combine(artifactRoot, "artifact.txt");
+        File.WriteAllText(output, "workflow-output");
+        BridgeTrustedBuildProvider provider = new BridgeTrustedBuildProvider();
+        string project = Path.Combine(HarnessUserRoot, "workflow.csproj");
+        File.WriteAllText(project, "workflow-registration");
+        provider.Register(new BridgeTrustedBuildRegistration
+        {
+            ProjectId = "Lan.RimWorldDevBridge", ProjectPath = project,
+            BuildProvider = "dotnet-registered-project", TargetFramework = "net472", OutputName = "artifact.txt"
+        });
+        BridgeTrustedBuildRequest build = new BridgeTrustedBuildRequest
+        {
+            OperationId = operationId, AgentId = agentId, ClientInstanceId = clientId,
+            ProjectId = "Lan.RimWorldDevBridge", SourceRevision = "workflow-source", DirtySourceFingerprint = "clean",
+            BuildConfiguration = "Release", TargetFramework = "net472", DependencyFingerprint = "workflow-deps",
+            ModFingerprint = "workflow-mods", ModLoadOrderFingerprint = "workflow-order", DeploymentSlot = slotId,
+            OutputRoot = artifactRoot, ToolchainFingerprint = "workflow-toolchain"
+        };
+        BridgeArtifactIdentity artifact = provider.CreateArtifact(build, new[] { output });
+        string manifestText = Path.Combine(artifactRoot, "artifact.manifest.txt");
+        File.WriteAllLines(manifestText, new[]
+        {
+            "schemaVersion=1", "operationId=" + operationId, "agentId=" + agentId,
+            "clientInstanceId=" + clientId, "sourceRevision=" + artifact.SourceRevision,
+            "dirtySourceFingerprint=" + artifact.DirtySourceFingerprint, "configuration=" + artifact.BuildConfiguration,
+            "targetFramework=" + artifact.TargetFramework, "dependencyFingerprint=" + artifact.DependencyFingerprint,
+            "modFingerprint=" + artifact.ModFingerprint, "modLoadOrderFingerprint=" + artifact.ModLoadOrderFingerprint,
+            "deploymentSlot=" + slotId, "buildProvider=" + artifact.BuildProvider,
+            "toolchainFingerprint=" + artifact.ToolchainFingerprint, "buildFingerprint=" + artifact.BuildFingerprint,
+            "loadedAssemblyFingerprint=" + artifact.LoadedAssemblyFingerprint,
+            "artifactFingerprint=" + artifact.ArtifactFingerprint, "provenance=" + artifact.Provenance
+        });
+        BridgeRequest request = Request("workflow-deploy-request", "workflow-deploy-session");
+        request.Command = "DEPLOY_TRUSTED_ARTIFACT";
+        request.Argument = "manifestPath=" + Uri.EscapeDataString(manifestText);
+        request.OperationId = operationId;
+        request.AgentId = agentId;
+        request.ClientInstanceId = clientId;
+        request.ConnectionSessionId = "workflow-deploy-connection";
+        request.ParticipantId = "workflow-deploy-participant";
+        request.RuntimeSlotId = slotId;
+        request.DeploymentId = "workflow-deployment";
+        BridgeDeploymentManager deployment = new BridgeDeploymentManager(Path.Combine(HarnessUserRoot,
+            "workflow-deployments"));
+        BridgeResult result = BridgeRuntime.DeployTrustedArtifactForTests(request, deployment);
+        Check(result.Status == BridgeStatus.OK && result.DeploymentId == request.DeploymentId &&
+            result.ArtifactFingerprint == artifact.ArtifactFingerprint &&
+            deployment.ReadCurrent(slotId)?.DeploymentId == request.DeploymentId,
+            "registered workflow deployment did not preserve exact artifact identity");
     }
 
     private static void LegacyRequest()
@@ -627,8 +716,11 @@ internal static class Program
         Equal(BridgeCapabilities.Version, capabilities.CapabilityVersion, "capability version");
         Check(capabilities.SupportedOperationStates.Contains("Pending") &&
             capabilities.SupportedOperationStates.Contains("TimedOut"), "state capability mismatch");
-        Check(capabilities.SupportedRuntimeSlotCount == 1 && !capabilities.SaveFixtureSupported,
-            "future runtime or fixture capability advertised");
+        Check(capabilities.SupportedRuntimeSlotCount == 1 && capabilities.SaveFixtureSupported,
+            "registered workflow fixture capability missing");
+        Check(capabilities.Data.Any(field => field.Name == "registeredWorkflows" &&
+            field.Value == BridgeRegisteredWorkflows.BuildToVerificationId),
+            "registered workflow capability missing");
         Check(capabilities.ConcurrentReadDiagnostics && capabilities.AdapterReloadSupported,
             "supported read/reload capability missing");
         Check(capabilities.MutationClasses.Contains("LeaseWrite") &&

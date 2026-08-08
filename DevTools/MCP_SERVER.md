@@ -296,3 +296,17 @@ orchestration.
 ## Stage 4 Artifact Tools
 
 The MCP adapter exposes bounded trusted-build and adapter lifecycle tools. Build inputs select only the registered project and may validate a provenance-bound prebuilt artifact; they do not accept shell commands. Adapter publication, activation selection, reload, and rollback carry operation and runtime-slot identities and use serialized safety annotations. Reuse requires exact deployment and loaded fingerprints; external-process paths return refusal rather than control.
+
+## Stage 5 Workflow
+
+`ensure_build_to_verification` is the minimally instructed MCP entry point for the
+registered `build-to-verification-v1` workflow. It accepts a durable goal ID and either
+a configured save path or fixture ID, then delegates only to the canonical client.
+The workflow reports build, deployment, activation, readiness, save/fixture, tests,
+evidence, cleanup, and final phase state; it does not accept caller-defined commands.
+
+Readiness and evidence are identity-bound to the exact slot, process/start/session/lifecycle,
+deployment, artifact, loaded fingerprints, and save/map state. MCP responses distinguish
+waiting, denied, failed, skipped, and not-run phases and expose machine-readable next
+actions without source paths or credentials. A missing fixture is not treated as a
+successful load, and attached/manual processes remain refusal states.

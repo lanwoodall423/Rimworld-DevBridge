@@ -52,6 +52,24 @@ Stage 4 adds trusted registered-project builds and validated prebuilt artifacts 
 
 Adapter validation, publication, activation selection, reload, and rollback remain bounded operations on the single managed slot. Reuse requires exact profile, configuration, deployment, loaded-assembly, and slot identity. Unsupported reload selects managed replacement; attached or externally owned processes are refused. Build and deployment evidence reports hashes and stable diagnostics, not credentials or arbitrary paths.
 
+## Stage 5 Registered Verification Workflow
+
+The canonical client and MCP expose the fixed `build-to-verification-v1` workflow. A
+single goal drives registered validation, trusted build or prebuilt verification,
+serialized capacity, atomic deployment, managed activation, readiness proof, configured
+save or registered `.rws` fixture loading, registered feature tests, opaque evidence,
+cleanup, and one durable terminal report. Caller-defined workflows and shell commands
+are not accepted.
+
+The report distinguishes completed, skipped, denied, failed, and not-run phases. `test_ready`
+requires exact process/start/session/lifecycle/slot and deployment/loaded identities,
+fresh context, profile/configuration, playing game/map, no known blocking long event,
+advancing ticks, and matching save/map identities. A missing fixture is a terminal
+`workflow_fixture_not_found` result, never a false success. Capacity or authorization
+waits retain no runtime or mutation lease, and reconnect/resume retries only outstanding
+phases. The workflow preserves the declared keep-running policy and never claims an
+attached process.
+
 ## License
 
 Dev Bridge-owned source is released under the MIT License in `LICENSE`. The notice is included in

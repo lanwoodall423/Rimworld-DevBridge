@@ -21,6 +21,22 @@ inherit mutation authorization solely because they are expensive. Harmony inspec
 explicit type and method, with optional owner, assembly, and patch-type filters; it does not scan all
 patched methods.
 
+## Registered Stage 5 Workflow
+
+The first autonomous workflow is a fixed `build-to-verification-v1` registration, not a
+workflow language. Its phase contract covers validation, trusted build/prebuilt verification,
+serialized capacity, atomic deployment, managed activation selection, readiness, save or
+registered fixture loading, setup, registered tests, evidence, cleanup, and final reporting.
+Each phase declares dependencies, side-effect class, bounded deadlines, retry policy,
+checkpoint, cleanup, evidence, and success postcondition.
+
+The runtime remains one coordinator, one slot, and one mutating lane. `test_ready` is a
+proof of process/start/session/lifecycle/slot, profile/configuration, deployment/loaded
+fingerprints, fresh context, game/map/playing state, no known blocking long event, advancing
+ticks, and matching save/map identity. Durable reports distinguish completed, skipped,
+denied, failed, and not-run phases. Recovery retries only safe outstanding work and never
+creates process ownership from observation.
+
 Diagnostic artifacts are published atomically beneath the evidence root and returned only as opaque
 handles. Each handle records the exact operation and applicable slot, process, session, lifecycle,
 deployment, artifact, loaded-assembly, and authorization identities, plus size, item count, and hash.

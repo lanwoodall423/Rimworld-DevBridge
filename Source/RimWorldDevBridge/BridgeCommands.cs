@@ -63,6 +63,9 @@ namespace RimWorldDevBridge
             Register("ADAPTER_ROLLBACK", "Restore the previous verified deployment for the managed slot.",
                 BridgeCommandMode.Reversible, BridgeCostClass.Normal, false,
                 "runtimeSlotId:string&deploymentId:string");
+            Register("DEPLOY_TRUSTED_ARTIFACT", "Atomically deploy one trusted build manifest to the managed slot.",
+                BridgeCommandMode.Reversible, BridgeCostClass.Expensive, false,
+                "manifestPath:string&deploymentId:string");
             Register("MODS", "Loaded mod identities in load order.", BridgeCommandMode.PureRead,
                 BridgeCostClass.Normal, false, "limit,cursor,filter");
             Register("DLC", "Active official expansions.", BridgeCommandMode.PureRead,
@@ -120,7 +123,8 @@ namespace RimWorldDevBridge
                 case "HOT_ADAPTER_STATUS": return BridgeAdapterCatalog.Health();
                 case "RELOAD_HOT_ADAPTERS":
                 case "RELOAD_ADAPTERS": return BridgeAdapterCatalog.Reindex();
-                case "ADAPTER_ROLLBACK": return BridgeRuntime.RollbackAdapter(context.Request);
+                 case "ADAPTER_ROLLBACK": return BridgeRuntime.RollbackAdapter(context.Request);
+                 case "DEPLOY_TRUSTED_ARTIFACT": return BridgeWorkflowRuntime.DeployTrustedArtifact(context.Request);
                 case "RELOAD_BRIDGE":
                     BridgeOrchestration.Reload();
                     return BridgeAdapterCatalog.Reindex().Add("macros", "reloaded");
@@ -200,6 +204,8 @@ namespace RimWorldDevBridge
             if (string.IsNullOrWhiteSpace(packageId))
                 return BridgeResult.Fail(BridgeStatus.INVALID_ARGUMENT, "package_id_required");
             BridgeRuntime.BridgeRuntimeStateSnapshot state = BridgeRuntime.StateSnapshot;
+            bool blockingLongEvent;
+            bool blockingLongEventKnown = TryGetBlockingLongEvent(out blockingLongEvent);
             ModContentPack mod = (LoadedModManager.RunningModsListForReading ?? Enumerable.Empty<ModContentPack>())
                 .FirstOrDefault(item => string.Equals(item?.PackageIdPlayerFacing, packageId,
                     StringComparison.OrdinalIgnoreCase));
@@ -227,6 +233,21 @@ namespace RimWorldDevBridge
                 .Add("transportGeneration", state.TransportGeneration)
                 .Add("gameLoaded", Current.Game != null)
                 .Add("mapReady", BridgeGameState.CurrentMap != null)
+                .Add("currentGamePresent", Current.Game != null)
+                .Add("currentMapPresent", BridgeGameState.CurrentMap != null)
+                .Add("playing", Current.Game != null && BridgeGameState.CurrentMap != null &&
+                    Find.TickManager != null && Find.TickManager.CurTimeSpeed != TimeSpeed.Paused)
+                .Add("blockingLongEvent", blockingLongEvent)
+                .Add("blockingLongEventKnown", blockingLongEventKnown)
+                .Add("tick", BridgeGameState.TickManager?.TicksGame ?? -1)
+                .Add("runtimeSlotId", BridgeRuntime.ActiveRuntimeSlotId ?? "none")
+                .Add("artifactFingerprint", BridgeRuntime.ArtifactFingerprint ?? "none")
+                .Add("loadedAssemblyFingerprint", BridgeRuntime.LoadedAssemblyFingerprint ?? "none")
+                .Add("managedProfile", BridgeRuntime.ActiveManagedProfile)
+                 .Add("configurationFingerprint", BridgeRuntime.ActiveConfigurationFingerprint)
+                .Add("gameIdentity", BridgeMutationConfirmation.IdentityFor(Current.Game) ?? "none")
+                .Add("saveIdentity", BridgeMutationConfirmation.SaveIdentityFor(Current.Game) ?? "none")
+                .Add("mapId", BridgeGameState.CurrentMap?.uniqueID ?? -1)
                 .Add("packageId", packageId)
                 .Add("loaded", mod != null)
                 .Add("loadedVersion", loadedVersion)
@@ -254,6 +275,25 @@ namespace RimWorldDevBridge
                     " cooperative:" + descriptor.Cooperative + " restart:" + RestartImplication(descriptor));
             }
             return result;
+        }
+
+        private static bool TryGetBlockingLongEvent(out bool active)
+        {
+            active = false;
+            try
+            {
+                foreach (string name in new[] { "AnyEventNow", "AnyLongEvent", "IsExecuting" })
+                {
+                    System.Reflection.PropertyInfo property = typeof(LongEventHandler).GetProperty(name,
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public |
+                        System.Reflection.BindingFlags.NonPublic);
+                    if (property == null || property.PropertyType != typeof(bool)) continue;
+                    active = (bool)property.GetValue(null, null);
+                    return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         internal static IEnumerable<BridgeCommandDescriptor> AllKnownCommands()
@@ -441,6 +481,9 @@ namespace RimWorldDevBridge
             BridgeRuntime.BridgeRuntimeStateSnapshot state = BridgeRuntime.StateSnapshot;
             BridgeResult result = BridgeResult.Ok("core.saveInfo")
                 .Add("gameLoaded", Current.Game != null)
+                .Add("gameIdentity", BridgeMutationConfirmation.IdentityFor(Current.Game) ?? "none")
+                .Add("saveIdentity", BridgeMutationConfirmation.SaveIdentityFor(Current.Game) ?? "none")
+                .Add("mapId", BridgeGameState.CurrentMap?.uniqueID ?? -1)
                 .Add("programState", Current.ProgramState)
                 .Add("worldSeed", BridgeGameState.World?.info?.seedString ?? "none")
                 .Add("maps", BridgeGameState.Maps?.Count ?? 0);
