@@ -47,7 +47,9 @@ function Write-SandboxAuthorization([string]$gamePath, [string]$workingDirectory
 }
 
 try {
-    $game = (Get-Process -Id $PID).Path
+    $sourceGame = (Get-Process -Id $PID).Path
+    $game = Join-Path $root 'RimWorldWin64.exe'
+    Copy-Item -LiteralPath $sourceGame -Destination $game -Force
     $working = Split-Path -Parent $game
     $arguments = '-NoProfile -Command Start-Sleep -Seconds 30'
     Write-SandboxAuthorization $game $working $arguments $userRoot 'managed-test'
@@ -144,7 +146,8 @@ try {
         '--participant-id', 'retry-participant')
     $retryEnsure = & $CoordinatorPath ensure '--root' $retryRoot '--user-root' $userRoot '--bridge-root' (Split-Path -Parent $PSScriptRoot) `
         $retryIdentity '--package-id' 'Lan.RimWorldDevBridge' '--readiness' 'bridge' '--save-policy' 'none' `
-        '--timeout-ms' '5000' '--max-launch-attempts' '2' '--launch-backoff-ms' '100' '--owned' 2>&1 | Out-String
+        '--timeout-ms' '5000' '--drain-timeout-ms' '1000' '--shutdown-grace-ms' '1000' `
+        '--max-launch-attempts' '2' '--launch-backoff-ms' '100' '--owned' 2>&1 | Out-String
     $retryEnsureJson = $retryEnsure.Trim() | ConvertFrom-Json
     $retryWait = & $CoordinatorPath wait '--root' $retryRoot '--user-root' $userRoot '--bridge-root' (Split-Path -Parent $PSScriptRoot) `
         '--ticket' $retryEnsureJson.Ticket '--timeout-ms' '5000' $retryIdentity 2>&1 | Out-String
@@ -199,17 +202,31 @@ try {
     [IO.Directory]::CreateDirectory($attachedRoot) | Out-Null
     $attachedCoordinator = Join-Path $attachedRoot 'coordinator'
     Start-CoordinatorServer $attachedCoordinator $CoordinatorPath
+    $attachedProcess = Start-Process -FilePath $game -ArgumentList $arguments -WorkingDirectory $working -WindowStyle Hidden -PassThru
+    $processIds.Add($attachedProcess.Id)
     $attachedRegister = & $CoordinatorPath register '--root' $attachedCoordinator '--user-root' $userRoot '--bridge-root' (Split-Path -Parent $PSScriptRoot) `
         '--game-path' $game '--working-directory' $working '--arguments' $arguments '--user-data-root' $userRoot `
         '--mod-configuration' 'managed-test' '--launch-profile' 'managed-test' '--attached' 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { throw "attached registration failed: $attachedRegister" }
     $attached = & $CoordinatorPath ensure '--root' $attachedCoordinator '--user-root' $userRoot '--bridge-root' (Split-Path -Parent $PSScriptRoot) `
-        '--agent-id' 'attached-test-agent' '--package-id' 'Lan.RimWorldDevBridge' '--readiness' 'bridge' '--save-policy' 'none' '--timeout-ms' '1000' 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 4) { throw "attached ensure exit expected=4 actual=$LASTEXITCODE output=$attached" }
+        '--agent-id' 'attached-test-agent' '--package-id' 'Lan.RimWorldDevBridge' '--readiness' 'bridge' '--save-policy' 'none' `
+        '--drain-timeout-ms' '1000' '--shutdown-grace-ms' '1000' '--timeout-ms' '1000' '--owned' 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "attached ensure did not submit a drain cycle: $attached" }
     $attachedResult = $attached.Trim() | ConvertFrom-Json
-    if ($attachedResult.Error -ne 'attached_live_process_requires_operator') { throw 'attached ensure did not fail closed' }
+    if ([string]::IsNullOrWhiteSpace($attachedResult.Ticket)) { throw "attached ensure returned no resumable ticket: $attached" }
+    Write-SandboxAuthorization $game $working $arguments $userRoot 'managed-test'
+    $attachedWait = & $CoordinatorPath wait '--root' $attachedCoordinator '--user-root' $userRoot '--bridge-root' (Split-Path -Parent $PSScriptRoot) `
+        '--ticket' $attachedResult.Ticket '--timeout-ms' '10000' '--agent-id' 'attached-test-agent' 2>&1 | Out-String
+    $attachedWaitResult = $attachedWait.Trim() | ConvertFrom-Json
+    if ($attachedWaitResult.Error -ne 'bridge_handshake_timeout') { throw "attached replacement did not reach bounded bridge timeout: $attachedWait" }
+    $attachedOwnership = $attachedWaitResult.OwnershipJson | ConvertFrom-Json
+    if (-not $attachedOwnership.Owned -or -not $attachedOwnership.Running -or
+        [int]$attachedOwnership.ProcessId -eq $attachedProcess.Id) {
+        throw "attached process was not replaced by a fresh managed process: $attachedWait"
+    }
+    if (-not $attachedProcess.HasExited) { throw 'attached process remained alive after verified shutdown' }
 
-    Write-Output 'restartCoordinator=PASS launch=owned ensure=coalesced failed=classified stale=rotated attached=protected'
+    Write-Output 'restartCoordinator=PASS launch=owned ensure=coalesced failed=classified stale=rotated attached=closed-and-replaced'
 }
 finally {
     foreach ($processId in $processIds) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }

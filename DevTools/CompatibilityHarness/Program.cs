@@ -29,6 +29,7 @@ internal static class Program
         Run("multi-agent identity reconnect and spoofing", MultiAgentIdentityReconnectAndSpoofing);
         Run("shared operation coalescing and abandonment", SharedOperationCoalescingAndAbandonment);
         Run("registered workflow definition", RegisteredWorkflowDefinition);
+        Run("managed shutdown policy", ManagedShutdownPolicy);
         Run("trusted workflow deployment", TrustedWorkflowDeployment);
         Run("serialized operation state machine", SerializedOperationStateMachine);
         Run("capability description matches topology", CapabilityDescriptionMatchesTopology);
@@ -145,6 +146,54 @@ internal static class Program
         Check(BridgeRegisteredWorkflows.TryGet(BridgeRegisteredWorkflows.BuildToVerificationId, out copy) &&
             !ReferenceEquals(workflow, copy) && !ReferenceEquals(workflow.Phases[0], copy.Phases[0]),
             "workflow definition was not cloned");
+    }
+
+    private static void ManagedShutdownPolicy()
+    {
+        DateTime start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        BridgeManagedShutdownStateMachine state = new BridgeManagedShutdownStateMachine();
+        state.Begin(start, 1000, 2000);
+        Equal(BridgeManagedShutdownPhase.Draining, state.Phase, "shutdown starts draining");
+        state.Observe(start.AddMilliseconds(500), true, true, false, false);
+        Equal(BridgeManagedShutdownPhase.Draining, state.Phase, "active tests hold drain");
+        Equal(start.AddMilliseconds(1000), state.DrainDeadlineUtc, "drain deadline is stable");
+        state.Observe(start.AddMilliseconds(1000), true, true, false, false);
+        Equal(BridgeManagedShutdownPhase.GracefulShutdown, state.Phase, "drain deadline permits shutdown");
+        state.Observe(start.AddMilliseconds(2500), false, true, false, false);
+        Equal(BridgeManagedShutdownPhase.GracefulShutdown, state.Phase, "grace period is bounded");
+        state.Observe(start.AddMilliseconds(3000), false, true, false, false);
+        Equal(BridgeManagedShutdownPhase.ForcedShutdown, state.Phase, "graceful failure escalates");
+        state.Observe(start.AddMilliseconds(3001), false, true, false, false);
+        Equal(BridgeManagedShutdownPhase.InfrastructureFailure, state.Phase, "failed force shutdown is infrastructure failure");
+
+        BridgeManagedShutdownStateMachine complete = new BridgeManagedShutdownStateMachine();
+        complete.Begin(start, 1000, 2000);
+        complete.Observe(start.AddMilliseconds(1), false, true, false, false);
+        complete.Observe(start.AddMilliseconds(2), false, true, true, false);
+        Equal(BridgeManagedShutdownPhase.Complete, complete.Phase, "graceful shutdown completes idempotently");
+        complete.Observe(start.AddMilliseconds(3000), false, true, false, false);
+        Equal(BridgeManagedShutdownPhase.Complete, complete.Phase, "terminal shutdown does not regress");
+
+        BridgeManagedProcessTarget manual = new BridgeManagedProcessTarget
+        {
+            Pid = 44, ProcessStartIdentity = "start-a", ExecutablePath = @"C:\Games\RimWorld\RimWorldWin64.exe",
+            ExecutableFingerprint = "HASH-A"
+        };
+        BridgeManagedProcessTarget reused = new BridgeManagedProcessTarget
+        {
+            Pid = 44, ProcessStartIdentity = "start-b", ExecutablePath = manual.ExecutablePath,
+            ExecutableFingerprint = "HASH-A"
+        };
+        BridgeManagedProcessTarget unrelated = new BridgeManagedProcessTarget
+        {
+            Pid = 45, ProcessStartIdentity = "start-c", ExecutablePath = @"C:\Other\RimWorldWin64.exe",
+            ExecutableFingerprint = "HASH-A"
+        };
+        Check(BridgeManagedProcessTarget.MatchesInstallation(manual, manual.ExecutablePath, "HASH-A"),
+            "unproven matching installation remains terminable");
+        Check(!BridgeManagedProcessTarget.SameProcess(manual, reused), "PID reuse is not the same process");
+        Check(!BridgeManagedProcessTarget.MatchesInstallation(unrelated, manual.ExecutablePath, "HASH-A"),
+            "unrelated installation is not terminable");
     }
 
     private static void TrustedWorkflowDeployment()

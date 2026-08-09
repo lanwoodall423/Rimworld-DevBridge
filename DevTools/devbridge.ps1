@@ -1628,6 +1628,7 @@ function Invoke-RestartEnsure([string[]] $values, [scriptblock] $ProgressCallbac
     if ($savePolicy -notin @("none", "development-copy")) { throw "save_policy_invalid: use none or development-copy" }
     $agent = Get-AgentId $userRoot (Get-Value $values "--agent-id")
     $clientInstance = Get-ClientInstanceId (Get-Value $values "--client-instance-id") $config
+    $clientCredential = Get-ClientCredential (Get-Value $values "--client-credential") $config
     try {
         $profile = Get-ManagedLaunchProfile $values $config $userRoot
         $authorization = Get-SandboxAuthorization $values $config $userRoot $profile
@@ -1659,16 +1660,6 @@ function Invoke-RestartEnsure([string[]] $values, [scriptblock] $ProgressCallbac
     }
     $heartbeat = Invoke-Coordinator "heartbeat" $heartbeatValues
     $ownership = $heartbeat.ownership
-    $ownedProcessId = 0
-    if ($ownership -and $ownership.running -and $ownership.owned) {
-        $ownedProcessId = [int]$ownership.ProcessId
-    }
-    $attached = @(Get-AttachedGameProcesses $profile.executable |
-        Where-Object { $_.Id -ne $ownedProcessId })
-    if (($ownership -and $ownership.running -and -not $ownership.owned) -or $attached.Count -gt 0) {
-        $script:ExitCode = 4
-        return New-RestartEnsureResult "USER_RESTART_REQUIRED" $false $false "attached" "USER_RESTART_REQUIRED" "A human or external orchestrator must manage the attached RimWorld process." "rerun restart ensure after the attached process is stopped by its owner" $heartbeat "attached_live_process_requires_operator"
-    }
     $launchValues = @(
         "--bridge-root", $bridgeRoot, "--user-root", $userRoot,
         "--agent-id", $agent.value, "--game-path", $profile.executable,
@@ -2676,11 +2667,26 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
             "--deployment-id", [string]$state.deploymentId, "--artifact-fingerprint", [string]$state.artifactFingerprint,
             "--loaded-assembly-fingerprint", [string]$state.loadedAssemblyFingerprint, "--operation-kind", "Activation"))
         $plan = Invoke-BridgeCommand "ACTIVATION_PLAN" "" $activationValues
-        if ($plan.status -notin @("OK", "PARTIAL")) {
-            return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$plan.code) ([string]$plan.message) $true
-        }
         $activationPath = [string](Get-GoalResultField $plan "activationPath")
-        Set-GoalProperty $state "activationPath" $activationPath
+        if ($plan.status -notin @("OK", "PARTIAL")) {
+            if ([string]$plan.code -ne "attached_live_process_requires_operator" -and
+                $activationPath -ne "RefuseExternal") {
+                return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$plan.code) ([string]$plan.message) $true
+            }
+            $activationValues += @("--readiness", "map", "--target-postcondition", "test_ready", "--save-policy", "none", "--requires-new-process")
+            $activation = Invoke-RestartEnsure $activationValues
+            if ($activation.phase -eq "FAILED" -or $activation.ok -eq $false -and
+                [string]$activation.phase -notin @("REQUESTED", "DRAINING", "DRAINED", "STOPPING", "STARTING", "WAITING_FOR_BRIDGE", "WAITING_FOR_GAME", "READY")) {
+                return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$activation.reason) (($activation | ConvertTo-Json -Depth 6)) $true
+            }
+            Set-GoalProperty $state "ticket" ([string]$activation.ticket)
+            Set-GoalProperty $state "cycleId" ([string]$activation.cycleId)
+            Set-GoalProperty $state "activationCode" "verified_installation_draining"
+            $activationPath = "ReplaceManagedProcess"
+        }
+        if ($plan.status -in @("OK", "PARTIAL")) {
+            Set-GoalProperty $state "activationPath" $activationPath
+        }
         if ($activationPath -eq "ReuseManagedSession") {
             Set-GoalProperty $state "activationCode" "managed_session_reused"
         } elseif ($activationPath -eq "ReloadAdapter") {
@@ -3549,12 +3555,6 @@ try {
                     $launchProfile = Get-ManagedLaunchProfile $args $config $launchRoot
                     $launchAuthorization = Require-SandboxAuthorization $args $config $launchRoot $launchProfile
                     if ($launchAuthorization.authorized -ne $true) { $result = $launchAuthorization; break }
-                    if ((Get-AttachedGameProcesses $launchProfile.executable).Count -gt 0) {
-                        $script:ExitCode = 4
-                        $result = New-ErrorResult "attached_live_process_requires_operator" "The configured RimWorld process is attached; no process was claimed or stopped."
-                        $result = Set-ActivationRecoveryFields $result
-                        break
-                    }
                 }
                 catch {
                     $script:ExitCode = 3

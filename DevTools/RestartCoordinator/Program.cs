@@ -79,6 +79,8 @@ namespace RimWorldDevBridge.RestartCoordinator
         [DataMember(Order = 56)] public string AuthorizationReference;
         [DataMember(Order = 57)] public DateTime? OperationDeadlineUtc;
         [DataMember(Order = 58)] public int ProgressTimeoutMs = 120000;
+        [DataMember(Order = 59)] public int DrainTimeoutMs = 120000;
+        [DataMember(Order = 60)] public int ShutdownGraceMs = 15000;
     }
 
     [DataContract]
@@ -237,8 +239,10 @@ namespace RimWorldDevBridge.RestartCoordinator
                    GoalId = Get(options, "goal-id"),
                    RequestedWorkflow = Get(options, "requested-workflow"),
                    AuthorizationReference = Get(options, "authorization-reference"),
-                   OperationDeadlineUtc = ParseDateTime(Get(options, "operation-deadline-utc")),
-                   ProgressTimeoutMs = ParseInt(Get(options, "progress-timeout-ms", "120000"), 120000)
+                OperationDeadlineUtc = ParseDateTime(Get(options, "operation-deadline-utc")),
+                ProgressTimeoutMs = ParseInt(Get(options, "progress-timeout-ms", "120000"), 120000),
+                DrainTimeoutMs = ParseInt(Get(options, "drain-timeout-ms", "120000"), 120000),
+                ShutdownGraceMs = ParseInt(Get(options, "shutdown-grace-ms", "15000"), 15000)
              };
         }
 
@@ -441,7 +445,7 @@ namespace RimWorldDevBridge.RestartCoordinator
                 string rootValue = root;
                 message.RuntimeSlotId = "slot-" + BridgeHashing.Sha256(rootValue).Substring(0, 16);
             }
-            bool owned = launchRecord != null && launchRecord.Owned;
+            bool owned = (launchRecord != null && launchRecord.Owned) || message.Owned;
             BridgeClientIdentity identity = IdentityFor(message);
             string agentId = identity.AgentId;
             BridgeOperationCompatibilityKey compatibility = LegacyCompatibility(message, requiresNewProcess);
@@ -462,7 +466,8 @@ namespace RimWorldDevBridge.RestartCoordinator
                   message.AuthorizationReference, message.OperationDeadlineUtc,
                   message.OperationDeadlineUtc?.AddMilliseconds(message.ProgressTimeoutMs));
              RememberCredential(message, ticket.Ticket);
-            Persist("request " + ticket.Ticket);
+             machine.SetShutdownPolicy(ticket.CycleId, message.DrainTimeoutMs, message.ShutdownGraceMs);
+             Persist("request " + ticket.Ticket);
             return TicketResponse(ticket);
         }
 
@@ -529,33 +534,15 @@ namespace RimWorldDevBridge.RestartCoordinator
                 launchRecord.Owned = false;
                 Persist("managed launch authorization no longer valid");
             }
-            if (launchRecord != null && !launchRecord.Owned)
-            {
-                return new CoordinatorResponse
-                {
-                    Ok = false,
-                    Error = "attached_live_process_requires_operator",
-                    Phase = BridgeRestartPhase.USER_RESTART_REQUIRED.ToString(),
-                    OwnershipJson = Program.Json(GetOwnership()),
-                    ExitCode = 4
-                };
-            }
             if (launchRecord == null)
             {
-                if (!message.Owned)
-                {
-                    return new CoordinatorResponse
-                    {
-                        Ok = false,
-                        Error = "attached_live_process_requires_operator",
-                        Phase = BridgeRestartPhase.USER_RESTART_REQUIRED.ToString(),
-                        OwnershipJson = Program.Json(GetOwnership()),
-                        ExitCode = 4
-                    };
-                }
-                CoordinatorResponse launched = Launch(message);
-                if (!launched.Ok) return launched;
-                return Request(message, true, false);
+                CoordinatorResponse terminationProfile = Register(message, false);
+                if (!terminationProfile.Ok) return terminationProfile;
+                return Request(message, false, true);
+            }
+            if (!launchRecord.Owned)
+            {
+                return Request(message, false, true);
             }
             bool processAlreadyStarted = ActiveCycleUsesCurrentLaunch();
             bool requiresNewProcess = message.RequiresNewProcess || !processAlreadyStarted;
@@ -581,9 +568,14 @@ namespace RimWorldDevBridge.RestartCoordinator
 
         private CoordinatorResponse Register(CoordinatorMessage message)
         {
+            return Register(message, message.Owned);
+        }
+
+        private CoordinatorResponse Register(CoordinatorMessage message, bool owned)
+        {
             if (string.IsNullOrWhiteSpace(message.GamePath) || !File.Exists(message.GamePath))
                 return new CoordinatorResponse { Ok = false, Error = "validated_game_executable_required", ExitCode = 2 };
-            if (message.Owned && !string.Equals(message.LaunchProfile, "managed-test",
+            if (owned && !string.Equals(message.LaunchProfile, "managed-test",
                     StringComparison.OrdinalIgnoreCase))
                 return new CoordinatorResponse { Ok = false, Error = "validated_launch_profile_required", ExitCode = 2 };
             string working = string.IsNullOrWhiteSpace(message.WorkingDirectory) ?
@@ -594,7 +586,7 @@ namespace RimWorldDevBridge.RestartCoordinator
             if (!Directory.Exists(userDataRoot)) return new CoordinatorResponse { Ok = false, Error = "user_data_root_missing", ExitCode = 2 };
             if (!StringComparer.OrdinalIgnoreCase.Equals(userDataRoot, userRoot))
                 return new CoordinatorResponse { Ok = false, Error = "managed_test_user_root_mismatch", ExitCode = 2 };
-            if (message.Owned && !SandboxAuthorized(message, message.GamePath, working, userDataRoot,
+            if (owned && !SandboxAuthorized(message, message.GamePath, working, userDataRoot,
                     message.Arguments ?? string.Empty, message.ModConfiguration ?? string.Empty))
                 return new CoordinatorResponse { Ok = false, Error = "sandbox_authorization_required", ExitCode = 3 };
             launchRecord = new LaunchRecord
@@ -603,7 +595,7 @@ namespace RimWorldDevBridge.RestartCoordinator
                 WorkingDirectory = working,
                 Arguments = message.Arguments ?? string.Empty,
                 SavePath = message.SavePath,
-                Owned = message.Owned,
+                Owned = owned,
                 ModConfiguration = Limit(message.ModConfiguration, 2048),
                 Environment = Limit(message.Environment, 8192),
                 LaunchProfile = Limit(message.LaunchProfile, 256),
@@ -663,7 +655,7 @@ namespace RimWorldDevBridge.RestartCoordinator
                 return new CoordinatorResponse { Ok = false, Error = "attached_process_cannot_be_launched", ExitCode = 4 };
             if (!string.Equals(message.LaunchProfile, "managed-test", StringComparison.OrdinalIgnoreCase))
                 return new CoordinatorResponse { Ok = false, Error = "validated_launch_profile_required", ExitCode = 2 };
-            CoordinatorResponse registered = Register(message);
+            CoordinatorResponse registered = Register(message, true);
             if (!registered.Ok) return registered;
             Process process = StartOwned();
             monitoredProcess = process;
@@ -698,25 +690,45 @@ namespace RimWorldDevBridge.RestartCoordinator
                     Persist("draining cycle=" + cycle.CycleId);
                     break;
                 case BridgeRestartPhase.DRAINING:
+                    List<BridgeManagedProcessTarget> beforeDrainProcesses = EnumerateVerifiedInstallationProcesses();
                     Dictionary<string, string> beforeDrain = ReadStatus();
                     if (string.IsNullOrEmpty(cycle.OldPid) && string.IsNullOrEmpty(cycle.OldBootId))
                     {
-                        machine.SetCycleIdentity(cycle.CycleId, Get(beforeDrain, "processId"),
+                        BridgeManagedProcessTarget oldProcess = beforeDrainProcesses.FirstOrDefault();
+                        machine.SetCycleIdentity(cycle.CycleId,
+                            oldProcess == null ? Get(beforeDrain, "processId") : oldProcess.Pid.ToString(CultureInfo.InvariantCulture),
                             Get(beforeDrain, "bootId"), Get(beforeDrain, "session"),
-                            ParseLong(Get(beforeDrain, "lifecycleGeneration"), 0));
+                            ParseLong(Get(beforeDrain, "lifecycleGeneration"), 0),
+                            oldProcess == null ? Get(beforeDrain, "processStartIdentity") : oldProcess.ProcessStartIdentity);
                         cycle = machine.Cycle(cycle.CycleId);
                     }
-                    string observedPid = Get(beforeDrain, "processId");
-                    bool observedProcessRunning = IsProcessRunning(observedPid);
-                    bool ownedObservedProcess = launchRecord != null && launchRecord.Owned &&
-                        observedPid == launchRecord.ProcessId.ToString() && observedProcessRunning;
+                    if (cycle.DrainDeadlineUtc == default(DateTime))
+                    {
+                        machine.SetDrainDeadline(cycle.CycleId, DateTime.UtcNow.AddMilliseconds(
+                            ClampDrainTimeout(cycle.DrainTimeoutMs)), cycle.DrainTimeoutMs);
+                        cycle = machine.Cycle(cycle.CycleId);
+                    }
                     bool bridgeActive = string.Equals(Get(beforeDrain, "bridge"), "ON",
                         StringComparison.OrdinalIgnoreCase);
-                    if (!observedProcessRunning || (ownedObservedProcess && !bridgeActive))
+                    if (beforeDrainProcesses.Count == 0)
                     {
                         machine.SetPhase(cycle.CycleId, BridgeRestartPhase.DRAINED,
-                            "no_active_bridge_to_drain");
+                            "no_verified_matching_process_to_drain");
                         Persist("drained without active bridge");
+                        break;
+                    }
+                    if (cycle.DrainDeadlineUtc != default(DateTime) && DateTime.UtcNow >= cycle.DrainDeadlineUtc)
+                    {
+                        machine.SetPhase(cycle.CycleId, BridgeRestartPhase.DRAINED,
+                            "restart_drain_deadline_expired;shutdown_permitted");
+                        Persist("drain deadline expired");
+                        break;
+                    }
+                    if (!bridgeActive)
+                    {
+                        machine.SetPhase(cycle.CycleId, BridgeRestartPhase.DRAINED,
+                            "bridge_not_ready;shutdown_permitted");
+                        Persist("bridge not ready; shutdown permitted");
                         break;
                     }
                     if (cycle.BarrierId <= 0)
@@ -741,20 +753,13 @@ namespace RimWorldDevBridge.RestartCoordinator
                     break;
                 case BridgeRestartPhase.DRAINED:
                     if (cycle.SavePolicy == "development-copy" && !CreateDevelopmentCopy(cycle)) break;
-                    if (launchRecord == null || !launchRecord.Owned)
-                    {
-                        machine.SetPhase(cycle.CycleId, BridgeRestartPhase.USER_RESTART_REQUIRED,
-                            "attached_live_process_requires_operator");
-                        Persist("user restart required");
-                    }
-                    else
-                    {
-                        machine.SetPhase(cycle.CycleId, BridgeRestartPhase.STOPPING);
-                        Persist("stopping cycle=" + cycle.CycleId);
-                    }
+                    machine.SetShutdownDeadline(cycle.CycleId, DateTime.UtcNow.AddMilliseconds(
+                        ClampShutdownGrace(cycle.ShutdownGraceMs)), ClampShutdownGrace(cycle.ShutdownGraceMs));
+                    machine.SetPhase(cycle.CycleId, BridgeRestartPhase.STOPPING);
+                    Persist("stopping cycle=" + cycle.CycleId);
                     break;
                 case BridgeRestartPhase.STOPPING:
-                    StopOwned(cycle);
+                    StopVerifiedInstallation(cycle);
                     break;
                 case BridgeRestartPhase.STARTING:
                     StartOwnedForCycle(cycle);
@@ -811,47 +816,153 @@ namespace RimWorldDevBridge.RestartCoordinator
             }
         }
 
-        private void StopOwned(BridgeRestartCycleRecord cycle)
+        private void StopVerifiedInstallation(BridgeRestartCycleRecord cycle)
         {
             try
             {
-                Process process = null;
-                if (launchRecord != null && launchRecord.ProcessId != 0 &&
-                    IsProcessRunning(launchRecord.ProcessId.ToString()))
-                    process = Process.GetProcessById(launchRecord.ProcessId);
-                if (process != null && !process.HasExited)
+                List<BridgeManagedProcessTarget> matching = EnumerateVerifiedInstallationProcesses();
+                if (matching.Count == 0)
                 {
-                    if (!OwnsProcess(process))
+                    FinishVerifiedShutdown(cycle);
+                    return;
+                }
+                if (cycle.ShutdownDeadlineUtc == default(DateTime))
+                {
+                    machine.SetShutdownDeadline(cycle.CycleId, DateTime.UtcNow.AddMilliseconds(
+                        ClampShutdownGrace(cycle.ShutdownGraceMs)), ClampShutdownGrace(cycle.ShutdownGraceMs));
+                    cycle = machine.Cycle(cycle.CycleId);
+                }
+                if (DateTime.UtcNow < cycle.ShutdownDeadlineUtc)
+                {
+                    foreach (BridgeManagedProcessTarget target in matching)
                     {
-                        machine.SetPhase(cycle.CycleId, BridgeRestartPhase.USER_RESTART_REQUIRED,
-                            "attached_live_process_requires_operator;owned_process_identity_mismatch");
-                        Persist("attached live process identity mismatch");
+                        try
+                        {
+                            Process process = Process.GetProcessById(target.Pid);
+                            if (!process.HasExited && IsVerifiedInstallationProcess(process, launchRecord.GamePath,
+                                GetConfiguredExecutableFingerprint(), target.ProcessStartIdentity)) process.CloseMainWindow();
+                            process.Dispose();
+                        }
+                        catch (ArgumentException) { }
+                    }
+                    Persist("graceful shutdown requested");
+                    return;
+                }
+                for (int terminationAttempt = 0; terminationAttempt < 3; terminationAttempt++)
+                {
+                    List<BridgeManagedProcessTarget> remaining = EnumerateVerifiedInstallationProcesses();
+                    if (remaining.Count == 0)
+                    {
+                        FinishVerifiedShutdown(cycle);
                         return;
                     }
-                    process.CloseMainWindow();
-                    if (!process.WaitForExit(15000) && forceKillTestOnly) process.Kill();
-                    if (!process.HasExited)
+                    foreach (BridgeManagedProcessTarget target in remaining)
                     {
-                        machine.Fail(cycle.CycleId, "managed_launch_failed;managed_process_stop_timeout");
-                        Persist("stop failed");
-                        return;
+                        try
+                        {
+                            Process process = Process.GetProcessById(target.Pid);
+                            if (!process.HasExited && IsVerifiedInstallationProcess(process, launchRecord.GamePath,
+                                GetConfiguredExecutableFingerprint(), target.ProcessStartIdentity)) process.Kill();
+                            process.Dispose();
+                        }
+                        catch (ArgumentException) { }
                     }
                 }
-                ClearLaunchProcessIdentity();
-                machine.SetPhase(cycle.CycleId, BridgeRestartPhase.STARTING);
-                Persist("stopped cycle=" + cycle.CycleId);
+                if (EnumerateVerifiedInstallationProcesses().Count == 0)
+                {
+                    FinishVerifiedShutdown(cycle);
+                    return;
+                }
+                machine.Fail(cycle.CycleId, "verified_process_shutdown_failed");
+                Persist("verified process shutdown failed");
             }
             catch (ArgumentException)
             {
-                ClearLaunchProcessIdentity();
-                machine.SetPhase(cycle.CycleId, BridgeRestartPhase.STARTING);
-                Persist("owned process exited before stop");
+                FinishVerifiedShutdown(cycle);
             }
             catch (Exception exception)
             {
-                machine.Fail(cycle.CycleId, "stop_failed:" + exception.GetType().Name);
-                Persist("stop exception");
+                machine.Fail(cycle.CycleId, "verified_process_shutdown_failed:" + exception.GetType().Name);
+                Persist("verified process shutdown exception");
             }
+        }
+
+        private void FinishVerifiedShutdown(BridgeRestartCycleRecord cycle)
+        {
+            ClearLaunchProcessIdentity();
+            if (launchRecord != null) launchRecord.Owned = true;
+            machine.SetPhase(cycle.CycleId, BridgeRestartPhase.STARTING,
+                "verified_installation_shutdown_complete;managed_launch_allowed");
+            Persist("verified installation shutdown complete");
+        }
+
+        private List<BridgeManagedProcessTarget> EnumerateVerifiedInstallationProcesses()
+        {
+            if (launchRecord == null || string.IsNullOrWhiteSpace(launchRecord.GamePath))
+                return new List<BridgeManagedProcessTarget>();
+            string executable = Path.GetFullPath(launchRecord.GamePath);
+            string name = Path.GetFileNameWithoutExtension(executable);
+            if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("verified_process_enumeration_failed");
+            string fingerprint = GetConfiguredExecutableFingerprint();
+            Process[] processes;
+            try { processes = Process.GetProcessesByName(name); }
+            catch (Exception exception) { throw new InvalidOperationException("verified_process_enumeration_failed:" + exception.GetType().Name); }
+            List<BridgeManagedProcessTarget> result = new List<BridgeManagedProcessTarget>();
+            foreach (Process process in processes)
+            {
+                try
+                {
+                    if (!process.HasExited && IsVerifiedInstallationProcess(process, executable, fingerprint))
+                        result.Add(new BridgeManagedProcessTarget
+                        {
+                            Pid = process.Id,
+                            ProcessStartIdentity = process.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
+                            ExecutablePath = executable,
+                            ExecutableFingerprint = fingerprint
+                        });
+                }
+                catch (ArgumentException) { }
+                catch (UnauthorizedAccessException exception)
+                {
+                    throw new InvalidOperationException("verified_process_enumeration_failed:" + exception.GetType().Name);
+                }
+                finally { process.Dispose(); }
+            }
+            return result;
+        }
+
+        private static bool IsVerifiedInstallationProcess(Process process, string executable, string fingerprint,
+            string expectedProcessStartIdentity = null)
+        {
+            if (process == null || process.HasExited) return false;
+            try
+            {
+                string actualPath = Path.GetFullPath(process.MainModule.FileName);
+                if (!string.Equals(actualPath, Path.GetFullPath(executable), StringComparison.OrdinalIgnoreCase)) return false;
+                if (!string.IsNullOrWhiteSpace(expectedProcessStartIdentity) &&
+                    !string.Equals(process.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
+                        expectedProcessStartIdentity, StringComparison.Ordinal)) return false;
+                return string.Equals(BridgeHashing.FileSha256(actualPath), fingerprint, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
+        }
+
+        private string GetConfiguredExecutableFingerprint()
+        {
+            if (launchRecord == null || string.IsNullOrWhiteSpace(launchRecord.GamePath) ||
+                !File.Exists(launchRecord.GamePath)) throw new InvalidOperationException("verified_process_installation_missing");
+            return BridgeHashing.FileSha256(launchRecord.GamePath);
+        }
+
+        private static int ClampDrainTimeout(int value)
+        {
+            return Math.Max(1000, Math.Min(600000, value <= 0 ? 120000 : value));
+        }
+
+        private static int ClampShutdownGrace(int value)
+        {
+            return Math.Max(1000, Math.Min(120000, value <= 0 ? 15000 : value));
         }
 
         private bool CreateDevelopmentCopy(BridgeRestartCycleRecord cycle)
@@ -1106,7 +1217,8 @@ namespace RimWorldDevBridge.RestartCoordinator
                 Process candidate = Process.GetProcessById(launchRecord.ProcessId);
                 if (!candidate.HasExited)
                 {
-                    liveIdentityConflict = IsExpectedExecutable(candidate);
+                    liveIdentityConflict = IsVerifiedInstallationProcess(candidate, launchRecord.GamePath,
+                        GetConfiguredExecutableFingerprint());
                     candidate.Dispose();
                 }
             }
@@ -1116,10 +1228,10 @@ namespace RimWorldDevBridge.RestartCoordinator
             {
                 ClearLaunchProcessIdentity();
                 launchRecord.Owned = false;
-                string diagnostics = "attached_live_process_requires_operator;pid_reuse_or_external_process";
-                if (active != null) machine.SetPhase(active.CycleId, BridgeRestartPhase.USER_RESTART_REQUIRED, diagnostics);
+                string diagnostics = "verified_matching_process_requires_shutdown;launch_provenance_not_trusted";
+                if (active != null) machine.SetPhase(active.CycleId, BridgeRestartPhase.DRAINING, diagnostics);
                 machine.SetLastError(diagnostics);
-                Persist("live ownership conflict recovered");
+                Persist("verified matching process scheduled for shutdown");
                 return;
             }
 
