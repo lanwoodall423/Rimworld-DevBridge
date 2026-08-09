@@ -52,18 +52,18 @@ function Set-ActivationRecoveryFields($result) {
         $result.phase = "READY"
     }
     $result.activationState = if ($ready) { "ready" } elseif ($inProgress) { "activation_in_progress" } else { "failed" }
-    $result.recoverable = if ($ready -or $attached -or $authorization -or $profile) { $false } else { $true }
-    $result.waitFor = if ($ready -or $attached -or $authorization -or $profile) { "none" } else { "bridge" }
-    $result.keepRunning = -not $attached
-    $result.retrySafe = -not ($attached -or $authorization -or $profile)
-    $result.operatorActionRequired = $attached
+    $result.recoverable = if ($ready -or $authorization -or $profile) { $false } else { $true }
+    $result.waitFor = if ($ready -or $authorization -or $profile) { "none" } else { "bridge" }
+    $result.keepRunning = $true
+    $result.retrySafe = -not ($authorization -or $profile)
+    $result.operatorActionRequired = $authorization -or $profile
     if ($ready) {
         $result.requiredAction = "none"
         $result.nextAction = "none"
     }
     elseif ($attached) {
-        $result.requiredAction = "the process owner must manage the attached RimWorld process"
-        $result.nextAction = "wait for the attached process owner or use an explicitly authorized managed-test profile"
+        $result.requiredAction = "verify the configured installation and submit bounded coordinator drain"
+        $result.nextAction = "restart ensure with the authorized installation profile"
     }
     elseif ($authorization) {
         $result.requiredAction = "authorize the validated managed-test profile"
@@ -1553,7 +1553,8 @@ function Invoke-SandboxAuthorization([string[]] $values, [bool] $revoke = $false
             path = $path
             scope = $authorization.scope
             attachedProcessDetected = $attached.Count -gt 0
-            nextAction = if ($attached.Count -gt 0) { "close the attached process before restart ensure" } else { "use restart ensure" }
+            detectionScope = "diagnostic_only"
+            nextAction = "use restart ensure; the coordinator will verify and drain any matching installation process"
         }
     }
     catch {
@@ -1587,7 +1588,7 @@ function New-RestartEnsureResult([string] $status, [bool] $requested, [bool] $pe
     $authorization = $failureReason -eq "sandbox_authorization_missing" -or $status -eq "SANDBOX_AUTHORIZATION_REQUIRED"
     $configuration = $status -eq "CONFIGURATION" -or $status -eq "configuration_error"
     $ready = $status -eq "READY"
-    $inProgress = -not $ready -and -not $attached -and -not $authorization -and -not $configuration -and $requested
+    $inProgress = -not $ready -and -not $authorization -and -not $configuration -and $requested
     $result = [ordered]@{
         ok = $ready
         status = $status
@@ -1597,18 +1598,18 @@ function New-RestartEnsureResult([string] $status, [bool] $requested, [bool] $pe
         ticket = $null
         phase = $phase
         readiness = $null
-        operatorActionRequired = $attached -or -not [string]::IsNullOrWhiteSpace($operatorAction)
+        operatorActionRequired = (-not $attached) -and -not [string]::IsNullOrWhiteSpace($operatorAction)
         operatorAction = $operatorAction
         nextAction = $nextAction
         contextHandshake = $null
         activationState = if ($ready) { "ready" } elseif ($inProgress) { "activation_in_progress" } else { "failed" }
-        recoverable = -not ($ready -or $attached -or $authorization -or $configuration)
-        requiredAction = if ($ready) { "none" } elseif ($attached) { "the process owner must manage the attached RimWorld process" } elseif ($authorization) { "authorize the validated managed-test profile" } elseif ($configuration) { "correct the managed-test launch configuration" } elseif ($inProgress) { "wait for bridge readiness" } else { "retry restart ensure within the bounded managed-launch policy" }
-        waitFor = if ($ready -or $attached -or $authorization -or $configuration) { "none" } else { "bridge" }
-        keepRunning = -not $attached
-        retrySafe = -not ($attached -or $authorization -or $configuration)
+        recoverable = -not ($ready -or $authorization -or $configuration)
+        requiredAction = if ($ready) { "none" } elseif ($attached) { "verify the configured installation and submit bounded coordinator drain" } elseif ($authorization) { "authorize the validated managed-test profile" } elseif ($configuration) { "correct the managed-test launch configuration" } elseif ($inProgress) { "wait for bridge readiness" } else { "retry restart ensure within the bounded managed-launch policy" }
+        waitFor = if ($ready -or $authorization -or $configuration) { "none" } else { "bridge" }
+        keepRunning = $true
+        retrySafe = -not ($authorization -or $configuration)
     }
-    if ($result.operatorActionRequired -and [string]::IsNullOrWhiteSpace($result.nextAction)) { $result.nextAction = "wait for the process owner or use an explicitly authorized managed-test profile" }
+    if ($result.operatorActionRequired -and [string]::IsNullOrWhiteSpace($result.nextAction)) { $result.nextAction = "complete the required authorized recovery action" }
     if (-not [string]::IsNullOrWhiteSpace($failureReason)) { $result.reason = $failureReason }
     if ($details) { $result.details = $details }
     return $result
@@ -1628,6 +1629,7 @@ function Invoke-RestartEnsure([string[]] $values, [scriptblock] $ProgressCallbac
     if ($savePolicy -notin @("none", "development-copy")) { throw "save_policy_invalid: use none or development-copy" }
     $agent = Get-AgentId $userRoot (Get-Value $values "--agent-id")
     $clientInstance = Get-ClientInstanceId (Get-Value $values "--client-instance-id") $config
+    $clientCredential = Get-ClientCredential (Get-Value $values "--client-credential") $config
     try {
         $profile = Get-ManagedLaunchProfile $values $config $userRoot
         $authorization = Get-SandboxAuthorization $values $config $userRoot $profile
@@ -1659,16 +1661,6 @@ function Invoke-RestartEnsure([string[]] $values, [scriptblock] $ProgressCallbac
     }
     $heartbeat = Invoke-Coordinator "heartbeat" $heartbeatValues
     $ownership = $heartbeat.ownership
-    $ownedProcessId = 0
-    if ($ownership -and $ownership.running -and $ownership.owned) {
-        $ownedProcessId = [int]$ownership.ProcessId
-    }
-    $attached = @(Get-AttachedGameProcesses $profile.executable |
-        Where-Object { $_.Id -ne $ownedProcessId })
-    if (($ownership -and $ownership.running -and -not $ownership.owned) -or $attached.Count -gt 0) {
-        $script:ExitCode = 4
-        return New-RestartEnsureResult "USER_RESTART_REQUIRED" $false $false "attached" "USER_RESTART_REQUIRED" "A human or external orchestrator must manage the attached RimWorld process." "rerun restart ensure after the attached process is stopped by its owner" $heartbeat "attached_live_process_requires_operator"
-    }
     $launchValues = @(
         "--bridge-root", $bridgeRoot, "--user-root", $userRoot,
         "--agent-id", $agent.value, "--game-path", $profile.executable,
@@ -2676,11 +2668,26 @@ function Invoke-RegisteredWorkflow([string[]] $values, [string] $bridgeRoot, [st
             "--deployment-id", [string]$state.deploymentId, "--artifact-fingerprint", [string]$state.artifactFingerprint,
             "--loaded-assembly-fingerprint", [string]$state.loadedAssemblyFingerprint, "--operation-kind", "Activation"))
         $plan = Invoke-BridgeCommand "ACTIVATION_PLAN" "" $activationValues
-        if ($plan.status -notin @("OK", "PARTIAL")) {
-            return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$plan.code) ([string]$plan.message) $true
-        }
         $activationPath = [string](Get-GoalResultField $plan "activationPath")
-        Set-GoalProperty $state "activationPath" $activationPath
+        if ($plan.status -notin @("OK", "PARTIAL")) {
+            if ([string]$plan.code -ne "attached_live_process_requires_operator" -and
+                $activationPath -ne "RefuseExternal") {
+                return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$plan.code) ([string]$plan.message) $true
+            }
+            $activationValues += @("--readiness", "map", "--target-postcondition", "test_ready", "--save-policy", "none", "--requires-new-process")
+            $activation = Invoke-RestartEnsure $activationValues
+            if ($activation.phase -eq "FAILED" -or $activation.ok -eq $false -and
+                [string]$activation.phase -notin @("REQUESTED", "DRAINING", "DRAINED", "STOPPING", "STARTING", "WAITING_FOR_BRIDGE", "WAITING_FOR_GAME", "READY")) {
+                return Set-WorkflowFailure $state "ACTIVATE_RUNTIME" ([string]$activation.reason) (($activation | ConvertTo-Json -Depth 6)) $true
+            }
+            Set-GoalProperty $state "ticket" ([string]$activation.ticket)
+            Set-GoalProperty $state "cycleId" ([string]$activation.cycleId)
+            Set-GoalProperty $state "activationCode" "verified_installation_draining"
+            $activationPath = "ReplaceManagedProcess"
+        }
+        if ($plan.status -in @("OK", "PARTIAL")) {
+            Set-GoalProperty $state "activationPath" $activationPath
+        }
         if ($activationPath -eq "ReuseManagedSession") {
             Set-GoalProperty $state "activationCode" "managed_session_reused"
         } elseif ($activationPath -eq "ReloadAdapter") {
@@ -3549,12 +3556,6 @@ try {
                     $launchProfile = Get-ManagedLaunchProfile $args $config $launchRoot
                     $launchAuthorization = Require-SandboxAuthorization $args $config $launchRoot $launchProfile
                     if ($launchAuthorization.authorized -ne $true) { $result = $launchAuthorization; break }
-                    if ((Get-AttachedGameProcesses $launchProfile.executable).Count -gt 0) {
-                        $script:ExitCode = 4
-                        $result = New-ErrorResult "attached_live_process_requires_operator" "The configured RimWorld process is attached; no process was claimed or stopped."
-                        $result = Set-ActivationRecoveryFields $result
-                        break
-                    }
                 }
                 catch {
                     $script:ExitCode = 3

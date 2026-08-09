@@ -1476,6 +1476,21 @@ namespace RimWorldDevBridge
             result.ArtifactFingerprint = result.ArtifactFingerprint ?? ArtifactFingerprint;
             if (string.IsNullOrWhiteSpace(result.LoadedAssemblyFingerprint))
                 result.LoadedAssemblyFingerprint = LoadedAssemblyFingerprint;
+            BridgeRuntimeSlotDefinition activeSlot = (RuntimeSlots?.Snapshot() ?? Enumerable.Empty<BridgeRuntimeSlotDefinition>())
+                .FirstOrDefault(item => string.Equals(item.RuntimeSlotId, result.RuntimeSlotId,
+                    StringComparison.Ordinal));
+            BridgeProcessIdentity managedProcess = activeSlot?.Process;
+            result.RuntimeProvenanceVerified = activeSlot != null && activeSlot.ManagedOwnership &&
+                managedProcess != null && managedProcess.Pid == ProcessIdForClients &&
+                (result.ProcessId <= 0 || result.ProcessId == managedProcess.Pid) &&
+                (string.IsNullOrWhiteSpace(result.ProcessStartIdentity) ||
+                    string.Equals(result.ProcessStartIdentity, managedProcess.ProcessStartIdentity,
+                        StringComparison.Ordinal));
+            if (result.RuntimeProvenanceVerified)
+            {
+                result.ProcessId = managedProcess.Pid;
+                result.ProcessStartIdentity = managedProcess.ProcessStartIdentity;
+            }
             result.Provider = provider ?? "core";
             result.ProviderVersion = providerVersion ?? BridgeProtocol.BridgeVersion;
             result.Mode = request?.Mode ?? BridgeCommandMode.PureRead;

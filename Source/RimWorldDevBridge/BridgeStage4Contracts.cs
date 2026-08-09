@@ -250,7 +250,8 @@ namespace RimWorldDevBridge
             if (request == null || string.IsNullOrWhiteSpace(request.RequiredRuntimeSlotId))
                 return Refuse("activation_input_invalid", "provide a managed runtime slot");
             if (request.ExternalProcess || (request.CurrentProcessPresent && !request.CurrentProcessManaged))
-                return Refuse("attached_live_process_requires_operator", "do not claim or replace the external process");
+                return Refuse("attached_live_process_requires_operator",
+                    "do not claim or reuse the external process; drain the verified installation before managed replacement");
             if (!string.Equals(request.RuntimeSlotId, request.RequiredRuntimeSlotId, StringComparison.Ordinal))
                 return Replace(request.RequiredRuntimeSlotId, "runtime_slot_mismatch");
             if (request.CurrentProcessPresent && request.CurrentProcessManaged && ExactMatch(request))

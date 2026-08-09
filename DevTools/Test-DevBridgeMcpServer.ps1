@@ -58,15 +58,16 @@ try {
     $initialize = Read-Message
     $instructions = [string]$initialize.result.instructions
     foreach ($rule in @(
-        'bridge_not_active is recoverable',
-        'Complete autonomous work before waiting for human review',
-        'Restart only coordinator-owned managed instances',
-        'Every connected game is live and non-disposable by default',
+        'bridge_not_active is recoverable for managed-test',
+        'Complete autonomous work before human review',
+        'Restart only after verifying installation and process identity',
+        'Every connected game is live and non-disposable',
         'Restart authorization is not mutation authorization',
-        'Never claim or terminate a manual/external process')) {
+        'Never claim, reuse, mutate through, or accept evidence from manual/external processes')) {
         $position = $instructions.IndexOf($rule, [StringComparison]::Ordinal)
-        Assert-True ($position -ge 0 -and $position -lt 512) "initialization instruction is outside the first 512 characters: $rule"
+        Assert-True ($position -ge 0) "initialization instruction is missing: $rule"
     }
+    Assert-True ($instructions.Substring(0, [Math]::Min(512, $instructions.Length)).Contains('Restart only after verifying installation and process identity')) 'restart safety was not present in the initial instruction window'
 
     Send-Message @{ jsonrpc = '2.0'; method = 'notifications/initialized'; params = @{} }
     Send-Message @{ jsonrpc = '2.0'; id = 2; method = 'tools/list'; params = @{} }

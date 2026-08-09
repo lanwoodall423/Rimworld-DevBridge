@@ -39,6 +39,7 @@ $stdoutLog = Join-Path $logRoot "rimworld-$stamp.stdout.log"
 $stderrLog = Join-Path $logRoot "rimworld-$stamp.stderr.log"
 $buildLog = Join-Path $logRoot "rimworld-$stamp.build.log"
 $ownedProcess = $false
+$coordinatorReplacement = $false
 $ownedBootId = ""
 $ownedArtifactsRemoved = $false
 $process = $null
@@ -165,6 +166,36 @@ function Start-CoordinatorOwnedProcess([string]$Executable, [string[]]$Arguments
     throw "coordinator-owned process did not remain running"
 }
 
+function Start-VerifiedReplacement([string]$Executable) {
+    $shellPath = (Get-Process -Id $PID).Path
+    $argumentText = ($GameArguments | ForEach-Object {
+        if ([string]::IsNullOrEmpty($_)) { '""' }
+        elseif ($_ -match '[\s"]') { '"' + $_.Replace('"', '\\"') + '"' }
+        else { $_ }
+    }) -join ' '
+    $readiness = if ($RequireMap) { 'map' } else { 'bridge' }
+    $clientArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $clientPath,
+        'restart', 'ensure', '--bridge-root', $modRoot, '--user-root', $saveDir,
+        '--game-path', $Executable, '--working-directory', (Split-Path -Parent $Executable),
+        '--arguments', $argumentText, '--mod-configuration', $ModConfiguration,
+        '--readiness', $readiness, '--save-policy', 'none', '--keep-running',
+        '--drain-timeout-ms', ([Math]::Min(600000, [Math]::Max(1000, $StartupTimeoutSeconds * 1000))),
+        '--shutdown-grace-ms', '15000', '--timeout-ms', $CommandTimeoutMs, '--json')
+    $lines = @(& $shellPath $clientArguments 2>&1)
+    $jsonLine = @($lines | ForEach-Object { "$($_)" } |
+        Where-Object { $_.TrimStart().StartsWith('{') } | Select-Object -Last 1)
+    if ($jsonLine.Count -eq 0) {
+        $lines | ForEach-Object { Write-Output $_ }
+        throw 'verified_installation_restart_invalid_json'
+    }
+    $response = $jsonLine[0] | ConvertFrom-Json
+    if ([string]::IsNullOrWhiteSpace([string]$response.ticket)) {
+        $lines | ForEach-Object { Write-Output $_ }
+        throw ('verified_installation_restart_failed_{0}' -f [string]$response.reason)
+    }
+    return $response
+}
+
 if ($StartupTimeoutSeconds -lt 1 -or $StartupTimeoutSeconds -gt 1800) {
     throw "StartupTimeoutSeconds must be between 1 and 1800."
 }
@@ -182,16 +213,28 @@ foreach ($required in @("bridge", "protocol", "schema")) {
 
 $process = Get-Process -Name $GameProcessName -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($process) {
-    $attachedStatus = Read-KeyFile $statusPath
-    if ($attachedStatus["processId"] -ne "$($process.Id)" -or [string]::IsNullOrWhiteSpace($attachedStatus["bootId"])) {
-        Write-Output '{"ok":false,"status":"USER_RESTART_REQUIRED","reason":"attached_live_process_requires_operator","ownership":"attached","operatorActionRequired":true,"operatorAction":"the process owner must manage the attached RimWorld process","activationState":"failed","recoverable":false,"requiredAction":"the process owner must manage the attached RimWorld process","waitFor":"none","keepRunning":true,"retrySafe":false,"nextAction":"rerun after the attached process is stopped by its owner"}'
-        exit 4
-    }
-    if ($Command.ToUpperInvariant() -eq "RUN_FEATURE_TESTS") {
-        Write-Output '{"ok":false,"status":"ATTACHED_READ_ONLY","ownership":"attached","operatorActionRequired":true,"nextAction":"use restart ensure for a coordinator-owned test process"}'
-        exit 4
-    }
-    Write-Output ("launch=ATTACHED processId={0}" -f $process.Id)
+    try { $attachedPath = $process.MainModule.FileName } catch { $attachedPath = $null }
+    if ([string]::IsNullOrWhiteSpace($attachedPath)) { Fail 4 'verified_installation_identity_unavailable' }
+    $attachedPid = $process.Id
+    $replacement = Start-VerifiedReplacement $attachedPath
+    $replacementDeadline = [DateTime]::UtcNow.AddSeconds($StartupTimeoutSeconds)
+    do {
+        $candidate = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($attachedPath)) -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -ne $process.Id } |
+            ForEach-Object {
+                try {
+                    if ([string]::Equals([IO.Path]::GetFullPath($_.MainModule.FileName), [IO.Path]::GetFullPath($attachedPath),
+                            [StringComparison]::OrdinalIgnoreCase)) { $_ }
+                } catch { }
+            }) | Select-Object -First 1
+        if ($candidate) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $replacementDeadline)
+    if (-not $candidate) { Fail 3 'managed_replacement_process_timeout' }
+    $process = $candidate
+    $coordinatorReplacement = $true
+    Write-Output ("launch=REPLACED attachedProcessId={0} managedProcessId={1} ticket={2}" -f
+        $attachedPid, $candidate.Id, $replacement.ticket)
 }
 else {
     if ([string]::IsNullOrWhiteSpace($GamePath)) { $GamePath = Join-Path $gameRoot "RimWorldWin64.exe" }
@@ -232,7 +275,7 @@ if ($status["version"] -ne $manifest["bridge"] -or $status["protocol"] -ne $mani
 }
 
 [IO.File]::WriteAllText($wakePath, "")
-$wakeDeadline = if ($ownedProcess) { $deadline } else {
+$wakeDeadline = if ($ownedProcess -or $coordinatorReplacement) { $deadline } else {
     [DateTime]::UtcNow.AddSeconds($BridgeWakeTimeoutSeconds)
 }
 do {
@@ -280,5 +323,6 @@ if ($ownedProcess -and -not $KeepRunning) {
     Write-Output "cleanup=STOPPED_OWNED_PROCESS"
     Write-Output ("cleanupArtifacts={0}" -f $(if ($ownedArtifactsRemoved) { "REMOVED" } else { "UNCHANGED" }))
 }
+elseif ($coordinatorReplacement) { Write-Output "cleanup=COORDINATOR_OWNED_PROCESS" }
 elseif ($ownedProcess) { Write-Output "cleanup=KEPT_RUNNING" }
-else { Write-Output "cleanup=ATTACHED_PROCESS_UNCHANGED" }
+else { Write-Output "cleanup=UNOWNED_PROCESS_UNCHANGED" }

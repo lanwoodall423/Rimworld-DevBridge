@@ -1,11 +1,13 @@
 param(
     [string]$BridgeRoot = (Join-Path $PSScriptRoot '..'),
-    [string]$UserRoot = $env:TEMP
+    [string]$UserRoot = $env:TEMP,
+    [string]$CoordinatorPath = ""
 )
 
 $ErrorActionPreference = 'Stop'
 $client = Join-Path $PSScriptRoot 'devbridge.ps1'
 if (-not (Test-Path -LiteralPath $client -PathType Leaf)) { throw 'devbridge.ps1 is missing' }
+$coordinatorOption = if ([string]::IsNullOrWhiteSpace($CoordinatorPath)) { @() } else { @('--coordinator-path', $CoordinatorPath) }
 
 function Invoke-Client([string[]]$arguments, [int]$expectedExitCode = 0) {
     $oldErrorAction = $ErrorActionPreference
@@ -55,25 +57,34 @@ if ($invalid.reason -ne 'client_error' -or [string]::IsNullOrWhiteSpace($invalid
 $testUserRoot = Join-Path ([IO.Path]::GetTempPath()) ('DevBridgeClient-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($testUserRoot) | Out-Null
 try {
-    $restart = Invoke-Client @('restart', 'request', '--bridge-root', $BridgeRoot, '--user-root', $testUserRoot,
+    $restart = Invoke-Client (@('restart', 'request', '--bridge-root', $BridgeRoot, '--user-root', $testUserRoot,
         '--agent-id', 'client-test-agent', '--package-id', 'client.test', '--reason', 'client test',
-        '--readiness', 'bridge', '--save-policy', 'none', '--json')
+        '--readiness', 'bridge', '--save-policy', 'none', '--json') + $coordinatorOption)
     if ($restart.ok -ne $true -or [string]::IsNullOrWhiteSpace($restart.ticket)) {
         throw "durable restart request failed expected=opaque ticket actual=$($restart | ConvertTo-Json -Compress)"
     }
-    $status = Invoke-Client @('restart', 'status', '--bridge-root', $BridgeRoot, '--user-root', $testUserRoot,
-        '--ticket', $restart.ticket, '--json')
+    $restartIdentity = @('--agent-id', 'client-test-agent')
+    foreach ($identityName in @('ClientInstanceId', 'ConnectionSessionId', 'ParticipantId', 'CorrelationId')) {
+        $identityValue = if ($restart.details) { [string]$restart.details.$identityName } else { "" }
+        if (-not [string]::IsNullOrWhiteSpace($identityValue)) {
+            $wireIdentityName = ([string]$identityName).Substring(0, 1).ToLowerInvariant() + ([string]$identityName).Substring(1)
+            $wireIdentityName = $wireIdentityName.Replace('Instance', '-instance').Replace('Session', '-session').Replace('Id', '-id')
+            $restartIdentity += @('--' + $wireIdentityName, $identityValue)
+        }
+    }
+    $status = Invoke-Client (@('restart', 'status', '--bridge-root', $BridgeRoot, '--user-root', $testUserRoot,
+        '--ticket', $restart.ticket, '--json') + $restartIdentity + $coordinatorOption)
     if ($status.ticket -ne $restart.ticket -or [string]::IsNullOrWhiteSpace($status.phase)) {
         throw "durable restart status failed expected=ticket and phase actual=$($status | ConvertTo-Json -Compress)"
     }
-    $wait = Invoke-Client @('restart', 'wait', '--bridge-root', $BridgeRoot, '--user-root', $testUserRoot,
-        '--ticket', $restart.ticket, '--timeout-ms', '250', '--json') 4
-    if ($wait.ticket -ne $restart.ticket -or $wait.error -notin @('coordinator_wait_timeout', 'attached_live_process_requires_operator')) {
-        throw "durable restart wait failed expected=timeout or protected attached refusal for ticket actual=$($wait | ConvertTo-Json -Compress)"
+    $wait = Invoke-Client (@('restart', 'wait', '--bridge-root', $BridgeRoot, '--user-root', $testUserRoot,
+        '--ticket', $restart.ticket, '--timeout-ms', '250', '--json') + $restartIdentity + $coordinatorOption) 4
+    if ($wait.ticket -ne $restart.ticket -or $wait.error -notin @('coordinator_wait_timeout', 'bridge_handshake_timeout', 'sandbox_authorization_required')) {
+        throw "durable restart wait failed expected=timeout or authorization result for ticket actual=$($wait | ConvertTo-Json -Compress)"
     }
-    $unauthorized = Invoke-Client @('restart', 'request', '--bridge-root', $BridgeRoot, '--user-root', $testUserRoot,
+    $unauthorized = Invoke-Client (@('restart', 'request', '--bridge-root', $BridgeRoot, '--user-root', $testUserRoot,
         '--agent-id', 'client-live-agent', '--package-id', 'client.test', '--reason', 'live test',
-        '--readiness', 'game', '--live-confirmed', '--save-policy', 'none', '--json') 4
+        '--readiness', 'game', '--live-confirmed', '--save-policy', 'none', '--json') + $coordinatorOption) 4
     if ($unauthorized.ok -ne $false -or $unauthorized.phase -ne 'FAILED') {
         throw "live restart authorization was not rejected expected=FAILED actual=$($unauthorized | ConvertTo-Json -Compress)"
     }

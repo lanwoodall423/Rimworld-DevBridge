@@ -8,13 +8,13 @@ namespace RimWorldDevBridge.McpServer;
 internal static class Program
 {
     private const string Instructions =
-        "bridge_not_active is recoverable for an authorized managed-test profile. " +
-        "Complete autonomous work before waiting for human review. " +
-        "Restart only coordinator-owned managed instances. " +
-        "Every connected game is live and non-disposable by default. " +
-        "Restart authorization is not mutation authorization. " +
-        "Never claim or terminate a manual/external process. " +
-        "Use read-only tools for reads; restart and review resolution remain separately authorized.";
+        "Restart only after verifying installation and process identity. " +
+        "Complete autonomous work before human review. " +
+        "Every connected game is live and non-disposable. " +
+        "bridge_not_active is recoverable for managed-test. " +
+        "Never claim, reuse, mutate through, or accept evidence from manual/external processes. " +
+        "Verified matching installations may be drained. " +
+        "Restart authorization is not mutation authorization.";
 
     public static async Task Main(string[] args)
     {

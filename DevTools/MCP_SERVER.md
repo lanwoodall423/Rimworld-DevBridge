@@ -9,10 +9,12 @@ confirmation, session rotation, and redaction boundaries.
 The server's first instructions are safety-critical:
 
 > bridge_not_active is recoverable for an authorized managed-test profile. Complete
-> autonomous work before waiting for human review. Restart only coordinator-owned
-> managed instances. Every connected game is live and non-disposable by default.
-> Restart authorization is not mutation authorization. Never claim or terminate a
-> manual/external process.
+> autonomous work before waiting for human review. Verify the configured installation
+> and process identity before restart; launch and trust remain coordinator-owned.
+> Every connected game is live and non-disposable by default. Restart authorization is
+> not mutation authorization. Never claim, reuse, mutate through, or accept evidence
+> from a manual/external process; verified matching installation processes may be
+> drained before replacement.
 
 ## Build
 
@@ -201,14 +203,16 @@ Every result includes a correlation ID, stable Dev Bridge code, bounded data, an
 recovery fields `activationState`, `waitFor`, `recoverable`, `requiredAction`,
 `keepRunning`, `retrySafe`, `operatorActionRequired`, and `nextAction` when applicable.
 Canonical values are `bridge_ready` with phase `READY` and
-`attached_live_process_requires_operator`. Review resolution never confirms an
-in-game warning, grants a lease, or authorizes attached-process control.
+`attached_live_process_requires_operator` is the trust/reuse refusal. Review resolution
+never confirms an in-game warning, grants a lease, or authorizes attached-process
+control; the coordinator may drain only a freshly verified matching installation.
 
 `request_managed_restart` validates the requested bridge postcondition and current PID/session/
 lifecycle-generation/build identity before accepting a coalesced cycle. A request requiring a new
 process or assembly cannot succeed by joining a stale `WAITING_FOR_GAME` cycle. Stale cycles are
-watchdogged and may be superseded only for an authorized coordinator-owned managed instance; waiting
-callers follow the replacement cycle and receive fresh context before success.
+watchdogged; a verified matching installation may be drained before replacement. Waiting callers
+follow the replacement cycle and receive fresh context before success. Provenance remains required
+for launch, trust, mutation, readiness, and evidence.
 
 Durable goal tools use a stable goal ID and desired postcondition `bridge`, `map`, or `test_ready`.
 They persist progress and identity checkpoints through the canonical client, coalesce concurrent
@@ -256,10 +260,12 @@ is persisted and deterministic; it never grants process control.
 Managed runtime slots isolate profile, user/config/mod roots, deployment overlay,
 coordinator, IPC, saves, logs, evidence, and resources. Compatible work shares a slot;
 incompatible work waits fairly or receives an isolated slot under the global process
-cap. Manual and attached processes are never claimed. Deployments use scoped locks,
+cap. Manual and attached processes are never claimed or trusted. A freshly verified matching
+installation may be drained before replacement. Deployments use scoped locks,
 staged files, atomic publication, exact artifact manifests, and loaded-assembly
 fingerprint matching. Modified output, wrong-agent provenance, stale ownership, PID
-reuse, and loaded mismatch are rejection states, not reasons to relaunch.
+reuse, and loaded mismatch are rejection states for trust/reuse; verified installation
+shutdown may still precede a fresh managed launch.
 
 The current MCP-visible topology is serialized: one coordinator per user, one managed
 runtime slot, one mutating workflow, and bounded pure-read diagnostics. `CAPABILITIES`
@@ -309,4 +315,5 @@ Readiness and evidence are identity-bound to the exact slot, process/start/sessi
 deployment, artifact, loaded fingerprints, and save/map state. MCP responses distinguish
 waiting, denied, failed, skipped, and not-run phases and expose machine-readable next
 actions without source paths or credentials. A missing fixture is not treated as a
-successful load, and attached/manual processes remain refusal states.
+successful load. Attached/manual processes remain refusal states for trust/reuse; verified
+matching installations are drained through the coordinator before replacement.

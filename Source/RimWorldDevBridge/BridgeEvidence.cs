@@ -29,6 +29,7 @@ namespace RimWorldDevBridge
         [DataMember(Order = 15)] public int ItemCount { get; set; }
         [DataMember(Order = 16)] public bool Redacted { get; set; }
         [DataMember(Order = 17)] public DateTime CreatedAtUtc { get; set; }
+        [DataMember(Order = 18)] public bool RuntimeProvenanceVerified { get; set; }
 
         internal BridgeEvidenceHandle Clone()
         {
@@ -210,6 +211,7 @@ namespace RimWorldDevBridge
                 SizeBytes = bytes.Length,
                 ItemCount = itemCount,
                 Redacted = redacted,
+                RuntimeProvenanceVerified = request != null && request.RuntimeProvenanceVerified,
                 CreatedAtUtc = DateTime.UtcNow
             };
         }
@@ -218,6 +220,8 @@ namespace RimWorldDevBridge
         {
             if (handle == null || !string.Equals(handle.OperationId, EffectiveOperationId(request),
                 StringComparison.Ordinal)) throw new InvalidOperationException("evidence_operation_mismatch");
+            if (!handle.RuntimeProvenanceVerified || request == null || !request.RuntimeProvenanceVerified)
+                throw new InvalidOperationException("evidence_managed_provenance_required");
             if (!MatchesOptional(handle.RuntimeSlotId, request?.RuntimeSlotId) ||
                 !MatchesOptional(handle.SessionId, request?.ConnectionSessionId ?? request?.SessionId) ||
                 !MatchesOptional(handle.DeploymentId, request?.DeploymentId) ||
@@ -367,6 +371,11 @@ namespace RimWorldDevBridge
             if (context?.Request == null || result == null || !IsEvidenceCommand(context.Request.Command)) return result;
             try
             {
+                if (!result.RuntimeProvenanceVerified && !context.Request.RuntimeProvenanceVerified)
+                {
+                    result.Data.RemoveAll(field => field != null && FileFields.Contains(field.Name));
+                    throw new InvalidOperationException("evidence_managed_provenance_required");
+                }
                 BridgeEvidenceStore store = new BridgeEvidenceStore(Path.Combine(BridgePaths.UserRoot, "Evidence"));
                 BridgeRequest binding = Bind(context.Request, result);
                 List<BridgeField> paths = result.Data.Where(field => field != null &&
@@ -401,7 +410,8 @@ namespace RimWorldDevBridge
             catch (InvalidOperationException exception)
             {
                 result.Status = exception.Message == "evidence_source_forbidden" ||
-                    exception.Message == "evidence_reparse_point" ? BridgeStatus.FORBIDDEN : BridgeStatus.ERROR;
+                    exception.Message == "evidence_reparse_point" ||
+                    exception.Message == "evidence_managed_provenance_required" ? BridgeStatus.FORBIDDEN : BridgeStatus.ERROR;
                 result.Data.Add(new BridgeField("error", exception.Message));
                 result.Data.Add(new BridgeField("evidenceError", exception.Message));
             }
@@ -430,6 +440,7 @@ namespace RimWorldDevBridge
                     request.ExpectedProcessStartIdentity : result.ProcessStartIdentity,
                 ExpectedProcessLifecycleGeneration = result.LifecycleGeneration > 0 ? result.LifecycleGeneration :
                     request.ExpectedProcessLifecycleGeneration,
+                RuntimeProvenanceVerified = result.RuntimeProvenanceVerified || request.RuntimeProvenanceVerified,
                 LifecycleGeneration = result.LifecycleGeneration > 0 ? result.LifecycleGeneration : request.LifecycleGeneration,
                 ConnectionSessionId = string.IsNullOrWhiteSpace(result.ConnectionSessionId) ? request.ConnectionSessionId : result.ConnectionSessionId,
                 SessionId = string.IsNullOrWhiteSpace(result.SessionId) ? request.SessionId : result.SessionId,

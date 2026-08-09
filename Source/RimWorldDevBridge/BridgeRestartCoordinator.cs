@@ -156,6 +156,11 @@ namespace RimWorldDevBridge
         [DataMember(Order = 62)] public string RequestedWorkflow;
         [DataMember(Order = 63)] public string AuthorizationReference;
         [DataMember(Order = 64)] public DateTime? OperationDeadlineUtc;
+        [DataMember(Order = 65)] public string OldProcessStartIdentity;
+        [DataMember(Order = 66)] public DateTime DrainDeadlineUtc;
+        [DataMember(Order = 67)] public DateTime ShutdownDeadlineUtc;
+        [DataMember(Order = 68)] public int ShutdownGraceMs = 15000;
+        [DataMember(Order = 69)] public int DrainTimeoutMs = 120000;
     }
 
     [DataContract]
@@ -270,8 +275,7 @@ namespace RimWorldDevBridge
                         BridgeRestartTicketRecord staleBlocked = NewTicket(null, agentId, packageId, reason,
                             readiness, savePolicy, requiredCoreFingerprint, requiredAdapterFingerprint,
                             BridgeRestartPhase.FAILED,
-                            ownedSandbox ? "restart_cycle_stale_in_progress" :
-                                "attached_live_process_requires_operator",
+                            "restart_cycle_stale_in_progress",
                             target, requiresNewProcess, requestedLifecycleGeneration, requestedPid,
                             requestedSessionId);
                         PopulateTicket(staleBlocked, identity, sharedOperationId, canonicalCompatibility,
@@ -564,7 +568,8 @@ namespace RimWorldDevBridge
         }
 
         public void SetCycleIdentity(string cycleId, string oldPid, string oldBootId,
-            string oldSessionId = null, long oldLifecycleGeneration = 0)
+            string oldSessionId = null, long oldLifecycleGeneration = 0,
+            string oldProcessStartIdentity = null)
         {
             lock (gate)
             {
@@ -574,6 +579,46 @@ namespace RimWorldDevBridge
                 cycle.OldBootId = Bound(oldBootId, 128);
                 cycle.OldSessionId = Bound(oldSessionId, 128);
                 cycle.OldLifecycleGeneration = oldLifecycleGeneration;
+                cycle.OldProcessStartIdentity = Bound(oldProcessStartIdentity, 256);
+                Touch();
+            }
+        }
+
+        public void SetDrainDeadline(string cycleId, DateTime deadlineUtc, int timeoutMs)
+        {
+            lock (gate)
+            {
+                BridgeRestartCycleRecord cycle = FindCycle(cycleId);
+                if (cycle == null) return;
+                if (cycle.DrainDeadlineUtc == default(DateTime)) cycle.DrainDeadlineUtc = deadlineUtc;
+                cycle.DrainTimeoutMs = Math.Max(1000, Math.Min(600000, timeoutMs <= 0 ? 120000 : timeoutMs));
+                cycle.UpdatedUtc = DateTime.UtcNow;
+                Touch();
+            }
+        }
+
+        public void SetShutdownDeadline(string cycleId, DateTime deadlineUtc, int graceMs)
+        {
+            lock (gate)
+            {
+                BridgeRestartCycleRecord cycle = FindCycle(cycleId);
+                if (cycle == null) return;
+                if (cycle.ShutdownDeadlineUtc == default(DateTime)) cycle.ShutdownDeadlineUtc = deadlineUtc;
+                cycle.ShutdownGraceMs = Math.Max(1000, Math.Min(120000, graceMs));
+                cycle.UpdatedUtc = DateTime.UtcNow;
+                Touch();
+            }
+        }
+
+        public void SetShutdownPolicy(string cycleId, int drainTimeoutMs, int gracefulTimeoutMs)
+        {
+            lock (gate)
+            {
+                BridgeRestartCycleRecord cycle = FindCycle(cycleId);
+                if (cycle == null) return;
+                cycle.DrainTimeoutMs = Math.Max(1000, Math.Min(600000, drainTimeoutMs <= 0 ? 120000 : drainTimeoutMs));
+                cycle.ShutdownGraceMs = Math.Max(1000, Math.Min(120000, gracefulTimeoutMs <= 0 ? 15000 : gracefulTimeoutMs));
+                cycle.UpdatedUtc = DateTime.UtcNow;
                 Touch();
             }
         }
@@ -613,13 +658,14 @@ namespace RimWorldDevBridge
             }
         }
 
-        public void SetStartedPid(string cycleId, string pid)
+        public void SetStartedPid(string cycleId, string pid, string processStartIdentity = null)
         {
             lock (gate)
             {
                 BridgeRestartCycleRecord cycle = FindCycle(cycleId);
                 if (cycle == null) return;
                 cycle.NewPid = Bound(pid, 32);
+                cycle.ProcessStartIdentity = Bound(processStartIdentity, 256);
                 Touch();
             }
         }

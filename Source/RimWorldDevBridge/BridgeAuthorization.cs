@@ -390,6 +390,7 @@ namespace RimWorldDevBridge
                 LoadedAssemblyFingerprint = source.LoadedAssemblyFingerprint,
                 ProcessId = source.ProcessId,
                 ProcessStartIdentity = source.ProcessStartIdentity,
+                RuntimeProvenanceVerified = source.RuntimeProvenanceVerified,
                 LifecycleGeneration = source.LifecycleGeneration,
                 ProgressSequence = source.ProgressSequence,
                 LastProgressAtUtc = source.LastProgressAtUtc,
