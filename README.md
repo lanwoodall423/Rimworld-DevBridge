@@ -29,8 +29,9 @@ metadata are never exposed; these identities are process/session-scoped, not por
 Every connected game is live and non-disposable by default. Use read-only commands first. Only the
 human operator may explicitly identify the current game as a disposable sandbox; never infer this
 from a client label, command, naming convention, dev mode, or bridge state. The external restart
-coordinator controls only explicitly owned sandbox processes. Attached or live processes require a
-person or external orchestrator.
+ coordinator may close a process only after verifying the authorized installation path/hash and
+ PID/start identity. Attached or live processes remain untrusted and unclaimable; an unverified or
+ unrelated process requires a person or external orchestrator.
 
 Stage 2 uses one coordinator per user, one managed runtime slot, one active mutating workflow, and
 bounded concurrent pure-read diagnostics. Durable operations expose explicit pending, authorization,
@@ -50,7 +51,7 @@ confirmation, and idempotency requirements.
 
 Stage 4 adds trusted registered-project builds and validated prebuilt artifacts without exposing arbitrary shell execution. Build outputs are operation-isolated, content/provenance-bound, and rejected when source, dirty-source, toolchain, dependency, framework, slot, or output identities change. Deployment stages and verifies exact outputs before atomically publishing a slot-bound manifest, retains rollback metadata, and never overwrites an incompatible active deployment.
 
-Adapter validation, publication, activation selection, reload, and rollback remain bounded operations on the single managed slot. Reuse requires exact profile, configuration, deployment, loaded-assembly, and slot identity. Unsupported reload selects managed replacement; attached or externally owned processes are refused. Build and deployment evidence reports hashes and stable diagnostics, not credentials or arbitrary paths.
+Adapter validation, publication, activation selection, reload, and rollback remain bounded operations on the single managed slot. Reuse requires exact profile, configuration, deployment, loaded-assembly, and slot identity. Unsupported reload selects managed replacement. Activation selection refuses to trust or reuse an attached process, while restart may drain and close a freshly verified matching installation process before launching a new provenance-bound instance. Build and deployment evidence reports hashes and stable diagnostics, not credentials or arbitrary paths.
 
 ## Stage 5 Registered Verification Workflow
 
@@ -113,7 +114,8 @@ managed-test profile as disposable. The authorization is stored under the user r
 validated executable hash and launch profile; future agents can launch or restart that coordinator-owned
 profile without another prompt. Use `restart revoke-sandbox` to remove it. Authorization does not grant
 mutation authority or acquire a write lease. Attached or live RimWorld processes are never claimed or
-stopped; they return `USER_RESTART_REQUIRED` for human or external-orchestrator action.
+trusted. A freshly verified matching installation may be drained and stopped before replacement; an
+unverified or unrelated process returns `attached_live_process_requires_operator` without being touched.
 
 Lease and mutation examples:
 
@@ -206,8 +208,7 @@ client wakes first, then uses bounded coordinator-owned replacement attempts and
 before retrying a safe read. A dead coordinator-owned PID is stale ownership, never `USER_RESTART_REQUIRED`.
 `restart_coordinator_stale` means a coordinator built from a different validated binary owns the
 configured coordinator root; the client replaces only that coordinator process, never an attached game.
-`USER_RESTART_REQUIRED` means a live RimWorld process is attached or externally owned and must be handled
-by a person or external orchestrator. Managed launch failures report bounded states such as
+`USER_RESTART_REQUIRED` is a legacy compatibility value, not a policy block for a verified matching installation. The coordinator enters a persisted drain, graceful-shutdown, and forced-shutdown sequence for verified matching processes; only genuine OS or infrastructure failure blocks replacement. Managed launch failures report bounded states such as
 `managed_process_exited_before_ready`, `managed_launch_retrying`, `managed_launch_failed`,
 `bridge_handshake_timeout`, and `launch_profile_invalid`. `restart ensure` requires an existing user-data
 root and an explicit game path; it does not scan arbitrary installations.
@@ -281,8 +282,7 @@ keep-running fields. Detach and cancellation affect only the caller's participat
 
 Managed slots isolate profile, user/config/mod, save, log, IPC, coordinator, evidence,
 resource, and deployment paths. Compatible work shares a slot and incompatible work is
-queued fairly or isolated under a global process cap. Attached/manual processes are
-never claimed. Deployments are atomic and fingerprint-bound; wrong-agent provenance,
+queued fairly or isolated under a global process cap. Attached/manual processes are never claimed, reused, mutated through, or accepted as evidence; a verified matching installation process may be drained and terminated without managed-launch provenance. Deployments are atomic and fingerprint-bound; wrong-agent provenance,
 modified outputs, stale ownership, PID reuse, and loaded-assembly mismatches are rejected.
 
 For recovery, preserve `operationId`, `compatibilityKey`, `participantId`,

@@ -5,8 +5,8 @@
 3. Query fresh `context --package-id Lan.RimWorldDevBridge --json` before runtime work. `bridge_not_active` is recoverable. Activate the authorized managed-test instance and wait for bridge readiness before abandoning runtime verification. The client refreshes discover, context, and STATUS, then retries a read-only operation once within its bounded startup timeout.
 4. Every connected game is live and non-disposable by default. Only the human operator may explicitly identify the current game as a disposable sandbox; a client label, command, naming convention, dev mode, or inference never proves it. Use read-only context and command descriptors before any mutation. Remote mutation is disabled by default. If a mutation is necessary, an operator must enable the setting and explicitly confirm the currently loaded game in the visible in-game warning panel before the agent requests a lease. `WRITE_LEASE sandbox` is only intent; never attempt to enable confirmation remotely. Acquire explicit write authority only after confirmation and never treat `agentId` as authority.
 5. Build and validate core changes with the repository-local commands. Adapter-only changes may use `adapter publish --repo-root <root> --json` followed by `adapter reload`; gameplay/core changes require a full restart.
-   Validate the source or package layout with `validate --layout auto|source|package`. For unattended managed verification, use `restart ensure --game-path <path> --user-data-root <existing-root> --mod-configuration managed-test --readiness bridge|game|map --save-policy none|development-copy`; it persists a validated launch profile, coalesces requests, and may use `--keep-running`. Restart ownership is separate from mutation authorization and never acquires a write lease. Attached or live processes return `USER_RESTART_REQUIRED` and require a person/external orchestrator.
-    After the human operator identifies a validated managed-test profile as disposable, authorize it once with `restart authorize-sandbox --confirm-disposable-sandbox`. The authorization is stored under the user root, bound to the executable hash and complete profile, and permits later agents to launch/restart only coordinator-owned instances. Revoke it with `restart revoke-sandbox`; it never authorizes attached-process takeover or mutation.
+    Validate the source or package layout with `validate --layout auto|source|package`. For unattended managed verification, use `restart ensure --game-path <path> --user-data-root <existing-root> --mod-configuration managed-test --readiness bridge|game|map --save-policy none|development-copy`; it persists a validated launch profile, coalesces requests, and may use `--keep-running`. Restart ownership is separate from mutation authorization and never acquires a write lease. A matching configured process is drained and closed by verified installation identity before a fresh managed launch; unrelated or unverified processes remain outside Dev Bridge authority.
+    After the human operator identifies a validated managed-test profile as disposable, authorize it once with `restart authorize-sandbox --confirm-disposable-sandbox`. The authorization is stored under the user root, bound to the executable hash and complete profile, and permits verified matching installation shutdown plus later coordinator-owned launch/restart. Shutdown does not authorize attached-process takeover, trust, mutation, or evidence acceptance. Revoke it with `restart revoke-sandbox`.
 
 Activation uses readiness `bridge`, save policy `none`, and keeps the coordinator-owned managed
 RimWorld process running. Concurrent activation requests coalesce. Failure reasons distinguish
@@ -24,7 +24,8 @@ Responses use `activationState=inactive|activation_in_progress|ready|failed`,
 `keepRunning`, `retrySafe`, `operatorActionRequired`, and `nextAction`. Use `bridge_ready`
 with phase `READY` as the canonical successful activation state; `activation_ready` and
 `BRIDGE_READY` are compatibility aliases. The canonical attached reason is
-`attached_live_process_requires_operator`.
+`attached_live_process_requires_operator` for trust/reuse refusal; a verified matching
+installation is drained through the coordinator before replacement.
 Automatic activation is limited to `discover`, `context`, `describe`, `read`, `repo context`,
 and `lease inspect`. Generic `call`, `mutate`, `cancel`, lease acquire/renew/release, and
 adapter reload return actionable inactive state without waking, activating, retrying, or
@@ -98,7 +99,9 @@ abandonment policy and never implicitly kills or adopts a process.
 
 Runtime slots isolate user/config/mod, save, log, IPC, evidence, coordinator, and
 deployment paths. Compatible requests may share a slot; incompatible requests wait
-fairly or use an isolated slot. Attached/manual processes are always operator-owned.
+fairly or use an isolated slot. A process without coordinator provenance is never trusted
+or claimed; a freshly verified matching installation may be drained before replacement,
+while unrelated or unverifiable processes remain untouched.
 Treat `attached_live_process_requires_operator`, artifact/deployment mismatch, stale
 PID/start identity, stale observation, and capacity responses as actionable states,
 not as reasons to launch a second process. Recovery is bounded and idempotent; a
@@ -112,7 +115,7 @@ Waiting work owns no runtime or mutation lease. A manual or externally owned pro
 managed ownership from its observed PID or caller-supplied labels.
 ## Stage 4 Trusted Builds and Adapters
 
-Builds use the registered project provider with isolated operation output, source/dirty/toolchain/dependency fingerprints, compiler diagnostics, and exact artifact hashes. Prebuilt artifacts must match the requested provenance and output set. Deployment is staged, verified, atomically activated, and rollback-capable. Adapter reload is capability-gated; otherwise a coordinator-owned managed replacement is required. No MCP tool invokes arbitrary shell commands, and attached processes remain fail-closed.
+Builds use the registered project provider with isolated operation output, source/dirty/toolchain/dependency fingerprints, compiler diagnostics, and exact artifact hashes. Prebuilt artifacts must match the requested provenance and output set. Deployment is staged, verified, atomically activated, and rollback-capable. Adapter reload is capability-gated; otherwise a coordinator-owned managed replacement is required. No MCP tool invokes arbitrary shell commands. Attached processes remain fail-closed for trust, claims, mutation, readiness, and evidence, while verified matching installations may be drained before replacement.
 
 ## Stage 5 Registered Verification Workflow
 

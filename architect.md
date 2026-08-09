@@ -97,10 +97,10 @@ cannot bypass the in-game authorization boundary.
 
 `DevTools/Launch-And-Test-RimWorld.ps1` is the bounded end-to-end operator tool. It
 uses an explicit existing user root and a validated `managed-test` launch profile,
-launches through the external coordinator only when no RimWorld process is active,
-binds readiness to the observed process ID and disk manifest, and invokes the normal
-authenticated client. Attached processes are read-only and stale attached state returns
-`USER_RESTART_REQUIRED`; it only stops a coordinator-owned process it launched.
+delegates matching-installation shutdown to the external coordinator, binds readiness
+to the observed process ID and disk manifest, and invokes the normal authenticated
+client. Attached processes are never trusted or reused; a freshly verified matching
+installation may be drained and closed before a new coordinator-owned launch.
 
 The canonical client separates source/package validation from runtime readiness. `validate` reports
 layout, missing files, coordinator identity, and build-tool availability without requiring a packaged
@@ -108,8 +108,9 @@ coordinator in a source checkout. `restart ensure` persists executable, working 
 user-data root, mod configuration, and validation time; it starts only a validated coordinator-owned
 profile, detects and replaces a stale coordinator serving the same coordinator root, coalesces compatible
 restart requests, and preserves `keep-running`. Coordinator ownership is not mutation authority: restart
-does not acquire a write lease, and attached/live game processes remain under human or external-orchestrator
-control. A human operator may authorize one validated managed-test profile once with
+does not acquire a write lease. Termination authority is separate: only a process verified against the
+authorized installation path/hash and PID/start identity may be drained or closed; trust, mutation, readiness,
+and evidence still require coordinator provenance. A human operator may authorize one validated managed-test profile once with
 `restart authorize-sandbox --confirm-disposable-sandbox`; that profile/hash-bound authorization persists
 under the user root for later coordinator-owned launches and can be revoked without authorizing attached
 processes or gameplay mutation.
@@ -498,7 +499,8 @@ wrong-agent provenance, stale locks, and loaded mismatches are hard failures.
 `BridgeRuntimeSlotManager` models an owned profile, user/config/mod roots, deployment
 overlay, coordinator/process/IPC/save/log/evidence/resource roots, process identity,
 and lifecycle state. Compatible work shares a slot; incompatible work gets isolated
-paths. Attached/manual processes are never claimed. A global active-process cap uses
+    paths. Attached/manual processes are never claimed or trusted; a verified matching installation
+    may be drained before replacement. A global active-process cap uses
 structured, fair capacity queues and exposes `capacityState` and `nextAction`.
 
 Canonical results expose `agentId`, `clientInstanceId`, `participantId`, operation

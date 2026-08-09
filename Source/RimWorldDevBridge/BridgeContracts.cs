@@ -133,6 +133,7 @@ namespace RimWorldDevBridge
         public string LoadedAssemblyFingerprint { get; set; }
         public int ProcessId { get; set; }
         public string ProcessStartIdentity { get; set; }
+        public bool RuntimeProvenanceVerified { get; set; }
         public long LifecycleGeneration { get; set; }
         public long ProgressSequence { get; set; }
         public DateTime? LastProgressAtUtc { get; set; }
@@ -441,6 +442,7 @@ namespace RimWorldDevBridge
         public string ArtifactFingerprint { get; set; }
         public int ExpectedProcessId { get; set; }
         public string ExpectedProcessStartIdentity { get; set; }
+        internal bool RuntimeProvenanceVerified { get; set; }
         public string ExpectedProcessSessionId { get; set; }
         public long ExpectedProcessLifecycleGeneration { get; set; }
         public string Argument { get; set; }

@@ -52,18 +52,18 @@ function Set-ActivationRecoveryFields($result) {
         $result.phase = "READY"
     }
     $result.activationState = if ($ready) { "ready" } elseif ($inProgress) { "activation_in_progress" } else { "failed" }
-    $result.recoverable = if ($ready -or $attached -or $authorization -or $profile) { $false } else { $true }
-    $result.waitFor = if ($ready -or $attached -or $authorization -or $profile) { "none" } else { "bridge" }
-    $result.keepRunning = -not $attached
-    $result.retrySafe = -not ($attached -or $authorization -or $profile)
-    $result.operatorActionRequired = $attached
+    $result.recoverable = if ($ready -or $authorization -or $profile) { $false } else { $true }
+    $result.waitFor = if ($ready -or $authorization -or $profile) { "none" } else { "bridge" }
+    $result.keepRunning = $true
+    $result.retrySafe = -not ($authorization -or $profile)
+    $result.operatorActionRequired = $authorization -or $profile
     if ($ready) {
         $result.requiredAction = "none"
         $result.nextAction = "none"
     }
     elseif ($attached) {
-        $result.requiredAction = "the process owner must manage the attached RimWorld process"
-        $result.nextAction = "wait for the attached process owner or use an explicitly authorized managed-test profile"
+        $result.requiredAction = "verify the configured installation and submit bounded coordinator drain"
+        $result.nextAction = "restart ensure with the authorized installation profile"
     }
     elseif ($authorization) {
         $result.requiredAction = "authorize the validated managed-test profile"
@@ -1553,7 +1553,8 @@ function Invoke-SandboxAuthorization([string[]] $values, [bool] $revoke = $false
             path = $path
             scope = $authorization.scope
             attachedProcessDetected = $attached.Count -gt 0
-            nextAction = if ($attached.Count -gt 0) { "close the attached process before restart ensure" } else { "use restart ensure" }
+            detectionScope = "diagnostic_only"
+            nextAction = "use restart ensure; the coordinator will verify and drain any matching installation process"
         }
     }
     catch {
@@ -1587,7 +1588,7 @@ function New-RestartEnsureResult([string] $status, [bool] $requested, [bool] $pe
     $authorization = $failureReason -eq "sandbox_authorization_missing" -or $status -eq "SANDBOX_AUTHORIZATION_REQUIRED"
     $configuration = $status -eq "CONFIGURATION" -or $status -eq "configuration_error"
     $ready = $status -eq "READY"
-    $inProgress = -not $ready -and -not $attached -and -not $authorization -and -not $configuration -and $requested
+    $inProgress = -not $ready -and -not $authorization -and -not $configuration -and $requested
     $result = [ordered]@{
         ok = $ready
         status = $status
@@ -1597,18 +1598,18 @@ function New-RestartEnsureResult([string] $status, [bool] $requested, [bool] $pe
         ticket = $null
         phase = $phase
         readiness = $null
-        operatorActionRequired = $attached -or -not [string]::IsNullOrWhiteSpace($operatorAction)
+        operatorActionRequired = (-not $attached) -and -not [string]::IsNullOrWhiteSpace($operatorAction)
         operatorAction = $operatorAction
         nextAction = $nextAction
         contextHandshake = $null
         activationState = if ($ready) { "ready" } elseif ($inProgress) { "activation_in_progress" } else { "failed" }
-        recoverable = -not ($ready -or $attached -or $authorization -or $configuration)
-        requiredAction = if ($ready) { "none" } elseif ($attached) { "the process owner must manage the attached RimWorld process" } elseif ($authorization) { "authorize the validated managed-test profile" } elseif ($configuration) { "correct the managed-test launch configuration" } elseif ($inProgress) { "wait for bridge readiness" } else { "retry restart ensure within the bounded managed-launch policy" }
-        waitFor = if ($ready -or $attached -or $authorization -or $configuration) { "none" } else { "bridge" }
-        keepRunning = -not $attached
-        retrySafe = -not ($attached -or $authorization -or $configuration)
+        recoverable = -not ($ready -or $authorization -or $configuration)
+        requiredAction = if ($ready) { "none" } elseif ($attached) { "verify the configured installation and submit bounded coordinator drain" } elseif ($authorization) { "authorize the validated managed-test profile" } elseif ($configuration) { "correct the managed-test launch configuration" } elseif ($inProgress) { "wait for bridge readiness" } else { "retry restart ensure within the bounded managed-launch policy" }
+        waitFor = if ($ready -or $authorization -or $configuration) { "none" } else { "bridge" }
+        keepRunning = $true
+        retrySafe = -not ($authorization -or $configuration)
     }
-    if ($result.operatorActionRequired -and [string]::IsNullOrWhiteSpace($result.nextAction)) { $result.nextAction = "wait for the process owner or use an explicitly authorized managed-test profile" }
+    if ($result.operatorActionRequired -and [string]::IsNullOrWhiteSpace($result.nextAction)) { $result.nextAction = "complete the required authorized recovery action" }
     if (-not [string]::IsNullOrWhiteSpace($failureReason)) { $result.reason = $failureReason }
     if ($details) { $result.details = $details }
     return $result

@@ -89,9 +89,12 @@ Structured activation failures and managed-launch states include `activation_in_
 `bridge_handshake_timeout`, `bridge_load_failed`, `launch_profile_invalid`, and
 `attached_live_process_requires_operator`. A dead coordinator-owned PID is automatically
 recoverable after identity validation and bounded replacement attempts; it never produces
-`USER_RESTART_REQUIRED`. That result is reserved for a live externally owned process.
-Activation never claims or terminates an unrelated manually launched RimWorld process and
-never grants mutation authorization or a write lease.
+`USER_RESTART_REQUIRED` is a legacy trust/reuse refusal for an unverified or mismatched process,
+not a termination block for a freshly verified matching installation.
+Activation never claims, reuses, mutates through, or accepts evidence from an unrelated
+manually launched RimWorld process and never grants mutation authorization or a write
+lease. Restart may drain and close only a freshly verified matching installation process
+before a new coordinator-owned launch.
 
 Recovery responses always expose `activationState=inactive|activation_in_progress|ready|failed`,
 `waitFor=none|bridge|game|map`, `recoverable`, `requiredAction`, `keepRunning`, `retrySafe`,
@@ -177,13 +180,16 @@ An operator can authorize that validated profile once for unattended sandbox con
 
 The authorization is local to the user root, binds the executable hash and complete launch profile, and
 allows later agents to launch or restart only that coordinator-owned managed-test process. It can be
-removed with `restart revoke-sandbox`; it never authorizes an attached process, mutation, or write lease.
+removed with `restart revoke-sandbox`; it authorizes verified-installation shutdown and later managed
+launch, never trust, mutation, or a write lease.
 
 The profile records the executable, working directory, arguments, user-data root, mod configuration, and
 validation time. Ensure coalesces compatible requests by restart cycle, rotates stale coordinator builds,
 and returns ownership, ticket, phase, readiness, and next-action fields. Restart coordination does not
 grant mutation authority and does not acquire a write lease. A manually attached or live RimWorld process
-returns `USER_RESTART_REQUIRED`; no attached process is claimed, stopped, or force-killed.
+is never claimed or trusted. If it matches the authorized installation path/hash and PID/start identity,
+the coordinator drains and closes it with bounded graceful/forced shutdown before launching a fresh
+managed process; otherwise it returns `attached_live_process_requires_operator` without touching it.
 
 The game shows a small runtime-only bridge indicator whenever transport is active or a write lease
 exists. Read-only, sandbox, and live-confirmed states are distinct; live-confirmed write access is
@@ -209,9 +215,9 @@ as a disposable sandbox:
   -Command RUN_FEATURE_TESTS -StartupTimeoutSeconds 600
 ```
 
-The launcher is read-only when attached. It never stops or claims an attached process, rejects stale
-attached state with `USER_RESTART_REQUIRED`, and stops only a coordinator-owned process it started unless
-`-KeepRunning` is supplied. Supply `-UserRoot` for a pre-existing managed-test user root. Logs are stored at:
+The launcher never trusts or claims an attached process. It delegates a verified matching installation
+to coordinator drain and replacement, while unrelated or unverifiable processes remain untouched.
+Supply `-UserRoot` for a pre-existing managed-test user root. Logs are stored at:
 
 `%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios\RimWorldDevBridge\LauncherLogs`
 

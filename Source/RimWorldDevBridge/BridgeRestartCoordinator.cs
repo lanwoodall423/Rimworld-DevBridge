@@ -275,8 +275,7 @@ namespace RimWorldDevBridge
                         BridgeRestartTicketRecord staleBlocked = NewTicket(null, agentId, packageId, reason,
                             readiness, savePolicy, requiredCoreFingerprint, requiredAdapterFingerprint,
                             BridgeRestartPhase.FAILED,
-                            ownedSandbox ? "restart_cycle_stale_in_progress" :
-                                "attached_live_process_requires_operator",
+                            "restart_cycle_stale_in_progress",
                             target, requiresNewProcess, requestedLifecycleGeneration, requestedPid,
                             requestedSessionId);
                         PopulateTicket(staleBlocked, identity, sharedOperationId, canonicalCompatibility,
@@ -659,13 +658,14 @@ namespace RimWorldDevBridge
             }
         }
 
-        public void SetStartedPid(string cycleId, string pid)
+        public void SetStartedPid(string cycleId, string pid, string processStartIdentity = null)
         {
             lock (gate)
             {
                 BridgeRestartCycleRecord cycle = FindCycle(cycleId);
                 if (cycle == null) return;
                 cycle.NewPid = Bound(pid, 32);
+                cycle.ProcessStartIdentity = Bound(processStartIdentity, 256);
                 Touch();
             }
         }

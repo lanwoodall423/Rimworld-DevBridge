@@ -62,6 +62,7 @@ namespace RimWorldDevBridge
         public DateTime DrainDeadlineUtc { get; private set; }
         public DateTime GracefulDeadlineUtc { get; private set; }
         public int GracefulTimeoutMs { get; private set; }
+        public bool AllowsNewTests { get { return Phase == BridgeManagedShutdownPhase.Idle; } }
 
         public BridgeManagedShutdownStateMachine()
         {

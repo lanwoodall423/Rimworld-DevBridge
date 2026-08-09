@@ -152,7 +152,9 @@ internal static class Program
     {
         DateTime start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         BridgeManagedShutdownStateMachine state = new BridgeManagedShutdownStateMachine();
+        Check(state.AllowsNewTests, "idle shutdown permits a new test");
         state.Begin(start, 1000, 2000);
+        Check(!state.AllowsNewTests, "draining blocks new tests");
         Equal(BridgeManagedShutdownPhase.Draining, state.Phase, "shutdown starts draining");
         state.Observe(start.AddMilliseconds(500), true, true, false, false);
         Equal(BridgeManagedShutdownPhase.Draining, state.Phase, "active tests hold drain");
@@ -165,6 +167,24 @@ internal static class Program
         Equal(BridgeManagedShutdownPhase.ForcedShutdown, state.Phase, "graceful failure escalates");
         state.Observe(start.AddMilliseconds(3001), false, true, false, false);
         Equal(BridgeManagedShutdownPhase.InfrastructureFailure, state.Phase, "failed force shutdown is infrastructure failure");
+        Check(!state.AllowsNewTests, "failed shutdown keeps new tests blocked");
+
+        foreach (string terminalObservation in new[] { "completed", "failed", "cancelled" })
+        {
+            BridgeManagedShutdownStateMachine terminal = new BridgeManagedShutdownStateMachine();
+            terminal.Begin(start, 1000, 2000);
+            terminal.Observe(start.AddMilliseconds(1), false, true, false, false);
+            Equal(BridgeManagedShutdownPhase.GracefulShutdown, terminal.Phase,
+                "" + terminalObservation + " observation did not permit shutdown");
+        }
+
+        BridgeManagedShutdownStateMachine forcedComplete = new BridgeManagedShutdownStateMachine();
+        forcedComplete.Begin(start, 1000, 2000);
+        forcedComplete.Observe(start.AddMilliseconds(1), false, true, false, false);
+        forcedComplete.Observe(start.AddMilliseconds(2501), false, true, false, false);
+        forcedComplete.Observe(start.AddMilliseconds(2502), false, true, false, true);
+        Equal(BridgeManagedShutdownPhase.Complete, forcedComplete.Phase,
+            "successful forced shutdown did not complete");
 
         BridgeManagedShutdownStateMachine complete = new BridgeManagedShutdownStateMachine();
         complete.Begin(start, 1000, 2000);
@@ -173,6 +193,7 @@ internal static class Program
         Equal(BridgeManagedShutdownPhase.Complete, complete.Phase, "graceful shutdown completes idempotently");
         complete.Observe(start.AddMilliseconds(3000), false, true, false, false);
         Equal(BridgeManagedShutdownPhase.Complete, complete.Phase, "terminal shutdown does not regress");
+        Check(!complete.AllowsNewTests, "completed shutdown keeps new tests blocked");
 
         BridgeManagedProcessTarget manual = new BridgeManagedProcessTarget
         {
@@ -1055,11 +1076,26 @@ internal static class Program
         Directory.CreateDirectory(captureRoot);
         string source = Path.Combine(captureRoot, "evidence-source.state");
         BridgeEvidenceStore.WriteAtomicFile(source, Encoding.UTF8.GetBytes("value=one\n"));
+        BridgeRequest attachedRequest = Request("attached-evidence-request", "attached-evidence-session");
+        attachedRequest.OperationId = "attached-evidence-operation";
+        attachedRequest.RuntimeSlotId = "attached-evidence-slot";
+        attachedRequest.Command = "CAPTURE_STATE";
+        BridgeResult attachedEvidence = BridgeEvidenceIntegration.Attach(
+            new BridgeExecutionContext(attachedRequest, null, () => false),
+            BridgeResult.Ok("capture").Add("path", source));
+        Check(attachedEvidence.Status == BridgeStatus.FORBIDDEN &&
+            attachedEvidence.Data.Any(field => field.Name == "evidenceError" &&
+                field.Value == "evidence_managed_provenance_required") &&
+            !attachedEvidence.Data.Any(field => field.Name == "path"),
+            "attached-process evidence was accepted");
         BridgeRequest request = Request("evidence-request", "evidence-session");
         request.OperationId = "evidence-operation";
         request.ConnectionSessionId = "evidence-connection";
         request.RuntimeSlotId = "evidence-slot";
         request.LifecycleGeneration = 7;
+        request.ExpectedProcessId = 1234;
+        request.ExpectedProcessStartIdentity = "evidence-process";
+        request.RuntimeProvenanceVerified = true;
         request.Command = "CAPTURE_STATE";
         BridgeEvidenceStore store = new BridgeEvidenceStore(Path.Combine(HarnessUserRoot, "Evidence"));
         BridgeEvidenceHandle file = store.RegisterFile(request, "state-capture", source);
@@ -1072,6 +1108,7 @@ internal static class Program
         BridgeRequest wrongSession = Request("evidence-session-other", "other-session");
         wrongSession.OperationId = request.OperationId;
         wrongSession.ConnectionSessionId = "other-connection";
+        wrongSession.RuntimeProvenanceVerified = true;
         ExpectEvidenceFailure(() => store.Find(wrongSession, file.EvidenceId), "evidence_identity_mismatch");
         string stored = Path.Combine(HarnessUserRoot, "Evidence", file.EvidenceId + ".bin");
         File.AppendAllText(stored, "tampered");
@@ -1700,10 +1737,10 @@ internal static class Program
             "game", "none", "core-a", "adapter-a", false, false, true);
         Equal(BridgeRestartPhase.FAILED.ToString(), live.Phase, "unauthorized live restart accepted");
         machine.SetPhase(first.CycleId, BridgeRestartPhase.DRAINING, "barrier");
-        machine.SetPhase(first.CycleId, BridgeRestartPhase.DRAINED, "drained");
-        machine.SetPhase(first.CycleId, BridgeRestartPhase.USER_RESTART_REQUIRED, "attached");
-        Equal(BridgeRestartPhase.USER_RESTART_REQUIRED.ToString(), machine.Ticket(first.Ticket).Phase,
-            "attached process did not require user restart");
+        machine.SetDrainDeadline(first.CycleId, DateTime.UtcNow.AddSeconds(2), 2000);
+        machine.SetShutdownDeadline(first.CycleId, DateTime.UtcNow.AddSeconds(1), 1000);
+        Equal(BridgeRestartPhase.DRAINING.ToString(), machine.Ticket(first.Ticket).Phase,
+            "draining cycle did not remain resumable");
 
         string root = Path.Combine(Path.GetTempPath(), "RimWorldDevBridgeCoordinatorTest-" + Guid.NewGuid().ToString("N"));
         string statePath = Path.Combine(root, "state.json");
@@ -1713,6 +1750,10 @@ internal static class Program
             BridgeRestartCoordinatorStateMachine.WriteAtomic(statePath, machine.Snapshot);
             BridgeRestartCoordinatorState restored = BridgeRestartCoordinatorStateMachine.Read(statePath);
             Check(restored != null && restored.Tickets.Count >= 4, "coordinator state was not recoverable");
+            BridgeRestartCycleRecord restoredCycle = restored.Cycles.Single(item => item.CycleId == first.CycleId);
+            Check(restoredCycle.DrainDeadlineUtc != default(DateTime) &&
+                restoredCycle.ShutdownDeadlineUtc != default(DateTime),
+                "drain and shutdown deadlines were not persisted");
             Check(!string.IsNullOrEmpty(BridgeRestartCoordinatorStateMachine.Secret(secretPath)),
                 "coordinator secret was not created");
         }
@@ -3403,6 +3444,7 @@ internal static class Program
             BridgeRequest request = Request("blocked", "s");
             request.Command = "RUN_FEATURE_TESTS";
             request.AllowExpensive = true;
+            request.RuntimeProvenanceVerified = true;
             BridgeCommandDescriptor descriptor = BridgeFeatureTests.Describe(request);
             request.Mode = descriptor.Mode;
             request.Cost = descriptor.Cost;
@@ -3427,6 +3469,7 @@ internal static class Program
         BridgeRequest request = Request("typed", "s");
         request.Command = "RUN_FEATURE_TESTS";
         request.AllowExpensive = true;
+        request.RuntimeProvenanceVerified = true;
         BridgeCommandDescriptor descriptor = BridgeFeatureTests.Describe(request);
         request.Mode = descriptor.Mode;
         request.Cost = descriptor.Cost;

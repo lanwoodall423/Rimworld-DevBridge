@@ -554,13 +554,17 @@ namespace RimWorldDevBridge.RestartCoordinator
             if (launchRecord == null || !launchRecord.Owned) return false;
             string pid = launchRecord.ProcessId > 0 ?
                 launchRecord.ProcessId.ToString(CultureInfo.InvariantCulture) : null;
+            string processStartIdentity = launchRecord.ProcessStartTimeUtcTicks > 0 ?
+                launchRecord.ProcessStartTimeUtcTicks.ToString(CultureInfo.InvariantCulture) : null;
             return machine.Snapshot.Cycles.Any(c =>
             {
                 BridgeRestartPhase phase = ParsePhase(c.Phase);
                 bool open = phase != BridgeRestartPhase.READY && phase != BridgeRestartPhase.FAILED &&
                     phase != BridgeRestartPhase.USER_RESTART_REQUIRED;
                 if (!open || !c.OwnedProcess) return false;
-                if (!string.IsNullOrEmpty(pid) && string.Equals(c.NewPid, pid, StringComparison.Ordinal)) return true;
+                if (!string.IsNullOrEmpty(pid) && string.Equals(c.NewPid, pid, StringComparison.Ordinal) &&
+                    (string.IsNullOrEmpty(processStartIdentity) || string.Equals(c.ProcessStartIdentity,
+                        processStartIdentity, StringComparison.Ordinal))) return true;
                 // A STARTING cycle may intentionally have no PID during bounded retry backoff.
                 return launchRecord.ProcessId <= 0 && phase == BridgeRestartPhase.STARTING;
             });
@@ -1003,7 +1007,8 @@ namespace RimWorldDevBridge.RestartCoordinator
                 launchRecord.LastExitCodeKnown = false;
                 launchRecord.LastExitCode = 0;
                 launchRecord.LastExitUtc = default(DateTime);
-                machine.SetStartedPid(cycle.CycleId, startedProcess.Id.ToString());
+                machine.SetStartedPid(cycle.CycleId, startedProcess.Id.ToString(),
+                    startedProcess.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture));
                 if (!RecordCoordinatorLaunch(cycle, startedProcess))
                     throw new InvalidOperationException("managed_launch_provenance_required");
                 machine.SetPhase(cycle.CycleId, BridgeRestartPhase.WAITING_FOR_BRIDGE);

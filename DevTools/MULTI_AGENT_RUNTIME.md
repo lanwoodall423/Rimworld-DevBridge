@@ -92,8 +92,10 @@ Safe retries are idempotent and bounded: reconnect or join an existing compatibl
 operation before launching; detach only the current participant; retry only when
 `retrySafe=true`; and follow `nextAction`. `bridge_not_active` is recoverable only
 for an authorized managed-test profile. `attached_live_process_requires_operator`
-requires a person or external orchestrator. A live externally owned process is never
-replaced by a coordinator retry.
+remains the trust/reuse refusal for a live external process, not a termination policy
+block. A process matching the authorized installation path/hash and PID/start identity
+is drained and closed by the coordinator before a fresh provenance-bound launch;
+unrelated or unverified processes require a person or external orchestrator.
 Coordinator bridge handshakes may additionally bind the expected PID,
 process-start identity, bridge session, and lifecycle generation. A mismatch is
 treated as stale ownership, not as permission to attach to the observed process.
@@ -128,8 +130,10 @@ restart lease. Cleanup is recorded separately from terminal completion.
 operation kinds, available reads and mutation classes, one runtime slot,
 fingerprint-bound deployment, adapter reload, authorization mechanism, evidence
 types, and platform restrictions. Future multi-runtime behavior is not
-advertised. External or manually started RimWorld processes remain fail-closed
-and cannot bootstrap managed ownership.
+advertised. External or manually started RimWorld processes remain fail-closed for
+trust and cannot bootstrap managed ownership. A verified matching installation process
+may be terminated after bounded draining, but shutdown never creates ownership or
+evidence authority.
 
 ## Stage 3 Bounded Diagnostics and Evidence
 
@@ -159,7 +163,7 @@ Trusted build requests are limited to registered projects and operation-isolated
 
 Deployment validates the complete source/output set before atomic activation, records the previous verified manifest for rollback, and holds a scoped renewable lock. Incompatible deployments queue or return structured capacity/conflict results. Adapter lifecycle actions validate, publish, select reuse/reload/replacement, reload only when capability discovery proves it is sufficient, and roll back only a verified previous manifest.
 
-The supported topology remains one coordinator, one managed slot, and one mutating workflow. Manual or externally owned processes are never claimed, restarted, reloaded, or terminated. The trusted build provider is fixed configuration; MCP cannot execute arbitrary shell commands.
+The supported topology remains one coordinator, one managed slot, and one mutating workflow. Manual or externally owned processes are never claimed, trusted, reloaded, or mutated through. A process freshly verified against the authorized installation path/hash and PID/start identity may be drained and terminated before a new coordinator-owned launch. The trusted build provider is fixed configuration; MCP cannot execute arbitrary shell commands.
 
 ## Stage 5 Registered Verification Workflow
 

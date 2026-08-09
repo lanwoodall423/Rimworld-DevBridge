@@ -417,8 +417,9 @@ namespace RimWorldDevBridge
             [System.Runtime.Serialization.DataMember(Order = 67)] public List<string> evidenceTypes;
             [System.Runtime.Serialization.DataMember(Order = 68)] public string authorizationMechanism;
               [System.Runtime.Serialization.DataMember(Order = 69)] public List<string> platformRestrictions;
-              [System.Runtime.Serialization.DataMember(Order = 70)] public string goalId;
-              [System.Runtime.Serialization.DataMember(Order = 71)] public List<BridgeEvidenceHandle> evidence;
+               [System.Runtime.Serialization.DataMember(Order = 70)] public string goalId;
+               [System.Runtime.Serialization.DataMember(Order = 71)] public List<BridgeEvidenceHandle> evidence;
+               [System.Runtime.Serialization.DataMember(Order = 72)] public bool runtimeProvenanceVerified;
 
             internal static JsonResult From(BridgeResult result) => new JsonResult
             {
@@ -440,9 +441,10 @@ namespace RimWorldDevBridge
                 deploymentId = result?.DeploymentId,
                 artifactFingerprint = result?.ArtifactFingerprint,
                 loadedAssemblyFingerprint = result?.LoadedAssemblyFingerprint,
-                pid = result?.ProcessId ?? 0,
-                processStartIdentity = result?.ProcessStartIdentity,
-                lifecycleGeneration = result?.LifecycleGeneration ?? 0,
+                 pid = result?.ProcessId ?? 0,
+                 processStartIdentity = result?.ProcessStartIdentity,
+                 runtimeProvenanceVerified = result?.RuntimeProvenanceVerified ?? false,
+                 lifecycleGeneration = result?.LifecycleGeneration ?? 0,
                 progressSequence = result?.ProgressSequence ?? 0,
                 lastProgressAtUtc = result?.LastProgressAtUtc,
                 terminal = result?.Terminal ?? false,

@@ -111,7 +111,7 @@ public sealed record McpToolResponse
             RequiredAction = McpRedaction.RedactText(FirstNonEmpty(ReadString(root, "requiredAction"), ok ? "none" : "activate authorized managed-test instance")),
             KeepRunning = ReadBool(root, "keepRunning", ok),
             RetrySafe = ReadBool(root, "retrySafe", ok && IsReadResult(root)),
-            OperatorActionRequired = ReadBool(root, "operatorActionRequired", code == "attached_live_process_requires_operator"),
+            OperatorActionRequired = ReadBool(root, "operatorActionRequired", false),
             NextAction = McpRedaction.RedactText(FirstNonEmpty(ReadString(root, "nextAction"), ok ? "none" : "retry bounded recovery")),
             CapabilityVersion = ReadString(root, "capabilityVersion") ?? "",
             SupportedRuntimeSlotCount = ReadInt(root, "supportedRuntimeSlotCount", 0),
@@ -220,7 +220,8 @@ public sealed record McpToolResponse
                 Sha256 = ReadString(item, "sha256") ?? "",
                 SizeBytes = ReadLong(item, "sizeBytes"),
                 ItemCount = ReadInt(item, "itemCount", 0),
-                Redacted = ReadBool(item, "redacted", true)
+                Redacted = ReadBool(item, "redacted", true),
+                RuntimeProvenanceVerified = ReadBool(item, "runtimeProvenanceVerified", false)
             }).ToArray();
     }
 }
@@ -243,6 +244,7 @@ public sealed record McpEvidenceHandle
     public long SizeBytes { get; init; }
     public int ItemCount { get; init; }
     public bool Redacted { get; init; }
+    public bool RuntimeProvenanceVerified { get; init; }
 }
 
 internal static class McpRedaction

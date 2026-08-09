@@ -11,6 +11,7 @@
     "operation": "activate-and-wait",
     "readiness": "bridge",
     "canonicalAttachedReason": "attached_live_process_requires_operator",
+    "terminationAuthority": "verified installation path/hash plus PID/start identity; termination does not establish ownership or trust",
     "canonicalReadyReason": "bridge_ready",
     "canonicalReadyPhase": "READY",
     "legacyAliases": {
@@ -61,6 +62,7 @@
       "bridge_load_failed",
       "launch_profile_invalid",
       "attached_live_process_requires_operator",
+      "verified_installation_shutdown_failed",
       "bridge_ready"
     ],
     "lifecycleMetrics": ["lifecyclePending", "lifecycleCoalesced", "lifecycleDroppedStale"],
